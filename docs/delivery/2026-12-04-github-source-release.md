@@ -19,6 +19,8 @@ The local Git history contains `patches/0001-remove-enterprise-boundary.patch`, 
 - 300 text/source/docs files under `apps/`, `docs/`, `deploy/`, `patches/`, `scripts/`, `fixtures/`, `LICENSES/`, `.github/`, and the root policy files.
 - 7 SBOM and Trivy JSON artifacts under `artifacts/`.
 - The root `README.md`, deployment index, self-host docs, and Cloudflare runbook.
+- Worker setup guides for access requests, login-link injection, and the public demo.
+- Personal contact addresses in the access worker and production-gate record were replaced with role/example addresses. Deployers must set a verified destination and sender in `deploy/cloudflare/cognirva-access/wrangler.jsonc` and `worker.mjs`.
 
 Excluded from this source-only snapshot:
 
@@ -38,7 +40,7 @@ The text evidence under `docs/evidence/` is included. The binary screenshots rem
 | Local `npm run build:vinext` | exit 0 |
 | Local `git diff --check` | exit 0 |
 | Remote file listing | Root, `apps/demo`, self-host docs, pilot API, D1 migration, deployment docs, patches, and artifacts present |
-| Remote README | 11,201 bytes, rendered content matches the local revision |
+| Remote README | 11,532 bytes, rendered content matches the local revision |
 | Remote Worker config | Environment-based account, domain, D1, and rate-limit values present |
 | Remote D1 migration | `0001_pilot_requests.sql` present |
 | Remote clone and full build | Not run. The available GitHub credential can read metadata but cannot clone or write via Git; the snapshot was written through the GitHub API |

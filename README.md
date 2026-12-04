@@ -4,6 +4,8 @@ Knowledge transformed into intelligence.
 
 Cognirva is a private enterprise knowledge assistant built by Crafyne. This repository contains the product working root: the Signal website and documentation, the Frosted workspace demo, the upstream patch stack, deployment configuration, and delivery evidence.
 
+Source snapshot: `https://github.com/crafyne/cognirva` (private; access is granted by Crafyne).
+
 > **Release status:** synthetic demo and deployment reference. The upstream Enterprise boundary has been removed, but one critical CVE, dependency-license inventory, legal review, and a clean-host restore drill remain open. Do not present this repository as a certified, production-hardened product.
 
 ## What you can deploy
