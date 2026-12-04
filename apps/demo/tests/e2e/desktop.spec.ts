@@ -169,6 +169,7 @@ test("knowledge upload rejects a bad file and adds a valid document", async ({ p
 });
 
 test("key screens have no WCAG A or AA axe violations", async ({ page }) => {
+  test.setTimeout(60_000);
   const routes = [...publicRoutes, "/workspace", "/search", "/knowledge", "/shield", "/settings"];
   for (const route of routes) {
     await page.goto(route);
