@@ -18,4 +18,10 @@ Use the first guide for the Cloudflare-hosted Signal site. Use the self-host gui
 
 The rendered self-host guide starts at `/docs/self-host` on the Signal site. Source: `apps/demo/src/app/(marketing)/docs/self-host/`.
 
+## Access workers
+
+- [`../../deploy/cloudflare/cognirva-access/README.md`](../../deploy/cloudflare/cognirva-access/README.md): reviewed access-request form, fixed mailbox, rate limits.
+- [`../../deploy/cloudflare/cognirva-login/README.md`](../../deploy/cloudflare/cognirva-login/README.md): inject the **Request Access** link into the sign-in page.
+- [`../../deploy/public-demo/README.md`](../../deploy/public-demo/README.md): isolated public demo topology and launch gate.
+
 Do not deploy the public demo or enable the `Try Cognirva` CTA until the checklist in `public-demo.md` and the license/vulnerability gates in `../upstream/LICENSE-AUDIT.md` are complete.

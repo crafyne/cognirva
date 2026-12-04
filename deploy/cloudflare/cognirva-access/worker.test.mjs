@@ -32,7 +32,7 @@ test("renders a single email field without requesting a login", async () => {
 
 test("sends only to the fixed mailbox and redirects after acceptance", async () => {
   const response = await worker.fetch(form("pemohon@example.com"), services(true, async (message) => {
-    assert.equal(message.to, "adwim09@gmail.com");
+    assert.equal(message.to, "access@example.com");
     assert.equal(message.subject, "Cognirva access request");
     assert.equal(message.replyTo, "pemohon@example.com");
     assert.match(message.text, /pemohon@example\.com/);

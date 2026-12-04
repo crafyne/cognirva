@@ -7,8 +7,9 @@
   "routes": [{ "pattern": "akses-cognirva.crafyne.com", "custom_domain": true }],
   "send_email": [{
     "name": "EMAIL",
-    "destination_address": "adwim09@gmail.com",
-    "allowed_sender_addresses": ["akses@crafyne.com"]
+    // Replace both addresses with a verified destination and sender before deploying.
+    "destination_address": "access@example.com",
+    "allowed_sender_addresses": ["access@example.com"]
   }],
   "ratelimits": [
     { "name": "REQUEST_LIMIT", "namespace_id": "721904", "simple": { "limit": 3, "period": 60 } },

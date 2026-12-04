@@ -1,6 +1,7 @@
 const origin = "https://akses-cognirva.crafyne.com";
-const recipient = "adwim09@gmail.com";
-const sender = "akses@crafyne.com";
+// Replace these two addresses with a verified destination and sender before deploying.
+const recipient = "access@example.com";
+const sender = "access@example.com";
 const maxBodySize = 2048;
 
 const headers = {
