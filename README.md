@@ -4,7 +4,7 @@ Knowledge transformed into intelligence.
 
 Cognirva is a private enterprise knowledge assistant built by Crafyne. This repository contains the product working root: the Signal website and documentation, the Frosted workspace demo, the upstream patch stack, deployment configuration, and delivery evidence.
 
-Source snapshot: `https://github.com/crafyne/cognirva` (private; access is granted by Crafyne).
+Source snapshot: `https://github.com/crafyne/cognirva` (public).
 
 > **Release status:** synthetic demo and deployment reference. The upstream Enterprise boundary has been removed, but one critical CVE, dependency-license inventory, legal review, and a clean-host restore drill remain open. Do not present this repository as a certified, production-hardened product.
 
@@ -14,7 +14,7 @@ Source snapshot: `https://github.com/crafyne/cognirva` (private; access is grant
 |---|---|---|
 | Signal site + docs | Next.js 16 / vinext site on Cloudflare Workers with a pilot request form backed by D1 | [Deploy the Signal site](#deploy-the-signal-site-on-cloudflare) |
 | Synthetic workspace | Local or Cloudflare-hosted Frosted workspace demo with deterministic fixtures | [Quick start](#quick-start) |
-| Full Cognirva self-host | Onyx FOSS with the Cognirva patch stack, Docker Compose, identity, backups, and hardening | [Self-host Cognirva](#self-host-cognirva) |
+| Full Cognirva self-host | Deployment reference and runbooks for Onyx FOSS with the Cognirva patch stack; the EE-free image build is handled through an approved release process | [Self-host Cognirva](#self-host-cognirva) |
 | Public demo | Isolated Compose stack with its own model quota and ingress | [Public demo preparation](docs/deployment/public-demo.md) |
 
 ## Quick start
@@ -71,11 +71,11 @@ Keep the database UUID with the deployment record. The schema is `migrations/000
 | Variable | Required | Purpose |
 |---|---|---|
 | `CLOUDFLARE_ACCOUNT_ID` | Yes | Cloudflare account that owns the Worker and D1 database |
-| `COGNIRVA_SITE_DOMAIN` | Yes for a custom host | Hostname such as `cognirva.example.com`; the checked-in fallback belongs to Crafyne |
+| `COGNIRVA_SITE_DOMAIN` | No | Optional custom hostname such as `cognirva.example.com`; omit to use the `workers.dev` hostname |
 | `PILOT_REQUESTS_DB_NAME` | No | D1 database name; defaults to `cognirva-pilot-requests` |
-| `PILOT_RATE_LIMIT_NAMESPACE` | No | Workers rate-limit namespace; defaults to the Crafyne namespace |
+| `PILOT_RATE_LIMIT_NAMESPACE` | No | Workers rate-limit namespace; defaults to `1001` |
 
-If you do not use a custom domain, remove or replace the `domains` entry in `cloudflare.config.ts` before deploying to `workers.dev`.
+If you omit `COGNIRVA_SITE_DOMAIN`, the Worker deploys without a custom domain and Cloudflare returns a `workers.dev` hostname.
 
 ### 4. Build and deploy
 
@@ -111,7 +111,7 @@ The long-form runbook, including token permissions, compatibility checks, troubl
 
 ## Self-host Cognirva
 
-The full product is Onyx FOSS at the pinned commit plus the reviewed Cognirva patches. It is not the same thing as the synthetic `apps/demo` workspace.
+The full product is Onyx FOSS at the pinned commit plus the reviewed Cognirva patches. It is not the same thing as the synthetic `apps/demo` workspace. This public repository contains the deployable Signal site, the demo, the self-host documentation, and patches 0002–0017. The Enterprise-boundary removal patch (`patches/0001`) is not distributed because its diff contains removed Enterprise source. Build the EE-free baseline through the approved release process before applying the remaining patches.
 
 - Read [`docs/upstream/LICENSE-AUDIT.md`](docs/upstream/LICENSE-AUDIT.md) before building or distributing images.
 - Follow the nine-page self-host guide starting at [`apps/demo/src/app/(marketing)/docs/self-host`](apps/demo/src/app/(marketing)/docs/self-host), or read it live at `https://cognirva-site.crafyne.com/docs/self-host`.
@@ -157,11 +157,11 @@ upstream/               Local pinned clone for audit; gitignored, not distribute
 
 The pinned upstream is [`onyx-dot-app/onyx-foss`](https://github.com/onyx-dot-app/onyx-foss) at commit `72bf856acf597b14db0561c3ff0a68f0e798c074`.
 
-At that commit the upstream tree contains files under the Onyx Enterprise License in `web/src/ee` and `web/src/app/ee`. They are not covered by MIT and must not be distributed without an Enterprise agreement. The Cognirva patch stack removes those paths and imports, builds the three images from EE-free source, and preserves the MIT notice. See [`docs/upstream/LICENSE-AUDIT.md`](docs/upstream/LICENSE-AUDIT.md) and [`patches/0001-remove-enterprise-boundary.patch`](patches/0001-remove-enterprise-boundary.patch).
+At that commit the upstream tree contains files under the Onyx Enterprise License in `web/src/ee` and `web/src/app/ee`. They are not covered by MIT and must not be distributed without an Enterprise agreement. The Cognirva patch stack removes those paths and imports and builds the three images from EE-free source. The removal patch itself is not in this public repository because its diff contains the removed Enterprise source. See [`docs/upstream/LICENSE-AUDIT.md`](docs/upstream/LICENSE-AUDIT.md).
 
-Cognirva original code, branding, documentation, and configuration are proprietary unless a separate written agreement says otherwise. The MIT grant for Onyx FOSS does not grant Cognirva trademark rights or rights to separately licensed files. See [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+Cognirva original code, branding, documentation, and configuration are proprietary and all rights reserved unless a separate written agreement says otherwise. This public repository is a source-available snapshot for evaluation and pilot deployment; it is not an open-source license grant. The MIT grant for Onyx FOSS does not grant Cognirva trademark rights or rights to separately licensed files. Contact Crafyne for a deployment license. See [`COMMERCIAL_LICENSE.md`](COMMERCIAL_LICENSE.md) and [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
-Do not publish this repository, build images, or offer a hosted service until the license, vulnerability, and legal gates in `docs/upstream/LICENSE-AUDIT.md` are reviewed for the intended distribution.
+Do not redistribute Enterprise source, build images for third parties, or offer a hosted service until the license, vulnerability, and legal gates in `docs/upstream/LICENSE-AUDIT.md` are reviewed for the intended distribution.
 
 ## Security
 

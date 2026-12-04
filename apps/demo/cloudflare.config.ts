@@ -1,9 +1,9 @@
 import { bindings, defineConfig, defineWorker } from "cf/config";
 
-const accountId = process.env.CLOUDFLARE_ACCOUNT_ID ?? "3a4fa2a58ce1d87349849743500a7420";
-const siteDomain = process.env.COGNIRVA_SITE_DOMAIN ?? "cognirva-site.crafyne.com";
+const accountId = process.env.CLOUDFLARE_ACCOUNT_ID ?? "replace-with-your-account-id";
+const siteDomain = process.env.COGNIRVA_SITE_DOMAIN;
 const pilotDbName = process.env.PILOT_REQUESTS_DB_NAME ?? "cognirva-pilot-requests";
-const pilotRateLimitNamespace = process.env.PILOT_RATE_LIMIT_NAMESPACE ?? "721903";
+const pilotRateLimitNamespace = process.env.PILOT_RATE_LIMIT_NAMESPACE ?? "1001";
 
 export default defineConfig({
   accountId,
@@ -11,7 +11,7 @@ export default defineConfig({
     name: "cognirva-site",
     entrypoint: "./worker.ts",
     compatibilityDate: "2026-11-29",
-    domains: [siteDomain],
+    domains: siteDomain ? [siteDomain] : undefined,
     assets: {
       htmlHandling: "none",
       notFoundHandling: "none",
