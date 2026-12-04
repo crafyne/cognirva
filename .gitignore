@@ -1,0 +1,16 @@
+/upstream/
+/backups/
+node_modules/
+.next/
+.env
+.env.local
+*.log
+.DS_Store
+*.tsbuildinfo
+apps/demo/test-results/
+apps/demo/playwright-report/
+test-results/
+deploy/cloudflare/gemma-proxy/.dev.vars
+
+# Generated release artifacts
+/dist/
