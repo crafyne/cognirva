@@ -50,7 +50,7 @@ The text evidence under `docs/evidence/` is included. The binary screenshots rem
 | Public visibility | `private: false`, `visibility: public` from the unauthenticated GitHub API |
 | Public clone | Succeeded without credentials |
 | Public clone checks | `npm ci`, typecheck, 43 unit tests, Next build, vinext build, and 13 Playwright tests passed |
-| CI workflow | `site-ci.yml` runs the public site checks; no hosted run recorded yet |
+| CI workflow | `site-ci.yml` run `47444091285` succeeded: typecheck, 43 unit tests, Next build, vinext build, and 13 Playwright tests |
 
 ## Rollout
 
