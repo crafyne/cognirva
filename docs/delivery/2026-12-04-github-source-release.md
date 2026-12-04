@@ -6,13 +6,15 @@ Remote branch: `main`
 
 ## Scope
 
-Publish the current Cognirva working root as a clean, deployable source snapshot. The snapshot contains the Signal site, docs, pilot D1 intake, Frosted workspace, deployment guides, patches, SBOMs, and security scan artifacts.
+Publish the current Cognirva working root as a source-only, deployable snapshot. The snapshot contains the Signal site, docs, pilot D1 intake, Frosted workspace, deployment guides, patches, SBOMs, and security scan artifacts.
 
 The repository is private because Cognirva original code and branding are proprietary under [`COMMERCIAL_LICENSE.md`](../../COMMERCIAL_LICENSE.md). Making it public requires a separate distribution decision and the open license, CVE, and legal gates in [`docs/upstream/LICENSE-AUDIT.md`](../upstream/LICENSE-AUDIT.md).
 
-## Why this is a clean snapshot
+## Why this is a source-only snapshot
 
-The local Git history contains `patches/0001-remove-enterprise-boundary.patch`, which includes removed Enterprise source in its diff. The production-gate record already requires publishing a clean export to a fresh repository, never the existing history. This repository was created fresh and populated with the current source snapshot. The local history was not pushed.
+The local Git history contains the full patch stack and the Enterprise-boundary remediation history. The repository was created fresh and populated with the current source tree so deployers get one reviewable baseline instead of the local commit history. The local history was not pushed.
+
+`patches/0001-remove-enterprise-boundary.patch` remains in the tree because it is part of the remediation record. Its diff contains removed Enterprise source. That is one reason this repository is private and must not be made public or redistributed without the license review in [`docs/upstream/LICENSE-AUDIT.md`](../upstream/LICENSE-AUDIT.md). Authorized deployers should treat the patch stack as internal release material.
 
 ## What was published
 
