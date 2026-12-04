@@ -47,7 +47,10 @@ The text evidence under `docs/evidence/` is included. The binary screenshots rem
 | Remote README | Matches the local public revision |
 | Remote Worker config | Environment-based account, domain, D1, and rate-limit values present |
 | Remote D1 migration | `0001_pilot_requests.sql` present |
-| Remote clone and full build | Not run. The available GitHub credential can read metadata but cannot clone or write via Git; the snapshot was written through the GitHub API |
+| Public visibility | `private: false`, `visibility: public` from the unauthenticated GitHub API |
+| Public clone | Succeeded without credentials |
+| Public clone checks | `npm ci`, typecheck, 43 unit tests, Next build, vinext build, and 13 Playwright tests passed |
+| CI workflow | `site-ci.yml` runs the public site checks; no hosted run recorded yet |
 
 ## Rollout
 
