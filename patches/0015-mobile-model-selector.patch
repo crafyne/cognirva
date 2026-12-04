@@ -1,0 +1,53 @@
+diff --git a/web/src/views/AppPage.tsx b/web/src/views/AppPage.tsx
+index 37b8baa..06faa41 100644
+--- a/web/src/views/AppPage.tsx
++++ b/web/src/views/AppPage.tsx
+@@ -822,6 +822,17 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
+     (appPosition.isNewSession() || appPosition.isAgent()) &&
+     (state.phase === "idle" || state.phase === "classifying");
+ 
++  // The welcome area clips when the mobile keyboard shrinks the viewport, so
++  // the model selector lives above the composer instead of beside the greeting.
++  const showComposerModelSelector =
++    (appPosition.isChat() ||
++      appPosition.isNewSession() ||
++      appPosition.isAgent()) &&
++    !isSearch &&
++    !(state.phase === "idle" && state.appMode === "search") &&
++    !!activeAgent &&
++    llmManager.hasAnyProvider;
++
+   const onboardingVisible =
+     isWelcomeFocus &&
+     isOnboardingResolved &&
+@@ -1140,21 +1151,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
+                         agent={activeAgent}
+                         isDefaultAgent={isPlainChat}
+                       />
+-                      {!isSearch &&
+-                        !(
+-                          state.phase === "idle" && state.appMode === "search"
+-                        ) &&
+-                        activeAgent &&
+-                        llmManager.hasAnyProvider && (
+-                          <MultiModelSelector
+-                            selectedModels={multiModel.selectedModels}
+-                            onAdd={multiModel.addModel}
+-                            onRemove={multiModel.removeModel}
+-                            onReplace={multiModel.replaceModel}
+-                            temperatureManager={llmManager}
+-                            reasoningManager={llmManager}
+-                          />
+-                        )}
+                     </Section>
+                     <Spacer rem={1.5} />
+                   </Fade>
+@@ -1248,7 +1244,7 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
+                           isSearch ? "h-[14px]" : "h-0"
+                         )}
+                       />
+-                      {appPosition.isChat() && activeAgent && (
++                      {showComposerModelSelector && (
+                         <div className="pb-1">
+                           <MultiModelSelector
+                             selectedModels={multiModel.selectedModels}

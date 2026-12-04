@@ -1,0 +1,157 @@
+diff --git a/web/src/hooks/useChatSessionController.test.tsx b/web/src/hooks/useChatSessionController.test.tsx
+index 716cbd4..9bee991 100644
+--- a/web/src/hooks/useChatSessionController.test.tsx
++++ b/web/src/hooks/useChatSessionController.test.tsx
+@@ -438,6 +438,73 @@ test("returning after a disconnected Stop releases a now-idle session", async ()
+   );
+ });
+ 
++test.each(["visibilitychange", "pageshow", "online"])(
++  "%s recovers an unconfirmed session without a remount",
++  async (eventName) => {
++    Object.defineProperty(document, "visibilityState", {
++      configurable: true,
++      value: "visible",
++    });
++    serveSession(backendSession(false));
++    mountController();
++    await waitFor(() =>
++      expect(
++        useChatSessionStore.getState().sessions.get("session")?.chatState
++      ).toBe("input")
++    );
++
++    const store = useChatSessionStore.getState();
++    act(() => {
++      store.updateChatState("session", "unconfirmed");
++      store.setUncaughtError("session", { error: "network error" });
++      store.sessions.get("session")!.abortController.abort();
++    });
++    jest.mocked(waitForChatResponseEnd).mockResolvedValue(null);
++
++    act(() => {
++      const target = eventName === "visibilitychange" ? document : window;
++      target.dispatchEvent(new Event(eventName));
++    });
++
++    await waitFor(() =>
++      expect(
++        useChatSessionStore.getState().sessions.get("session")?.chatState
++      ).toBe("input")
++    );
++  }
++);
++
++test("an aborted streaming session recovers when the page becomes visible", async () => {
++  Object.defineProperty(document, "visibilityState", {
++    configurable: true,
++    value: "visible",
++  });
++  serveSession(backendSession(false));
++  mountController();
++  await waitFor(() =>
++    expect(
++      useChatSessionStore.getState().sessions.get("session")?.chatState
++    ).toBe("input")
++  );
++
++  const store = useChatSessionStore.getState();
++  act(() => {
++    store.updateChatState("session", "streaming");
++    store.sessions.get("session")!.abortController.abort();
++  });
++  jest.mocked(waitForChatResponseEnd).mockResolvedValue(null);
++
++  act(() => {
++    document.dispatchEvent(new Event("visibilitychange"));
++  });
++
++  await waitFor(() =>
++    expect(
++      useChatSessionStore.getState().sessions.get("session")?.chatState
++    ).toBe("input")
++  );
++});
++
+ test.each([false, true])(
+   "reopening an unconfirmed send recovers despite failed acknowledgement (busy: %s)",
+   async (busy) => {
+diff --git a/web/src/hooks/useChatSessionController.ts b/web/src/hooks/useChatSessionController.ts
+index 14b87d2..3c634f7 100644
+--- a/web/src/hooks/useChatSessionController.ts
++++ b/web/src/hooks/useChatSessionController.ts
+@@ -1,7 +1,7 @@
+ "use client";
+ 
+ import { takeRecentChatShortcutTarget } from "@/lib/shortcuts/utils";
+-import { useEffect, useCallback, useState } from "react";
++import { useEffect, useCallback, useRef, useState } from "react";
+ import { useSWRConfig } from "swr";
+ import { SWR_KEYS } from "@/lib/swr-keys";
+ import {
+@@ -39,6 +39,7 @@ import {
+   followChatSession,
+   prepareSavedChat,
+   preserveFailedMessages,
++  settleChatSession,
+ } from "@/lib/chat/settleChatSession";
+ import { useTranslations } from "next-intl";
+ import type { Route } from "next";
+@@ -482,6 +483,57 @@ export default function useChatSessionController({
+     // This effect should only run when existingChatSessionId or persona ID changes
+   ]);
+ 
++  const recoveringSessionRef = useRef<string | null>(null);
++
++  // Mobile browsers suspend or abort the stream when the tab is hidden. The
++  // server keeps working, so recover an unconfirmed or aborted run when the
++  // page becomes visible again instead of waiting for a full refresh.
++  useEffect(() => {
++    let recoveryTimer: number | undefined;
++    const recover = () => {
++      if (document.visibilityState !== "visible") return;
++      const store = useChatSessionStore.getState();
++      const sessionId = store.currentSessionId;
++      if (!sessionId || recoveringSessionRef.current === sessionId) return;
++      const session = store.sessions.get(sessionId);
++      if (!session) return;
++      const lost =
++        session.chatState === "unconfirmed" ||
++        (session.chatState === "streaming" &&
++          session.abortController.signal.aborted);
++      if (!lost) return;
++
++      recoveringSessionRef.current = sessionId;
++      void settleChatSession({
++        sessionId,
++        controller: session.abortController,
++        errorMessage: tReadiness("checkFailed"),
++        mode: "recovery",
++      }).finally(() => {
++        if (recoveringSessionRef.current === sessionId) {
++          recoveringSessionRef.current = null;
++        }
++      });
++    };
++    // The stream can fail just after the tab becomes visible. Check again once
++    // the browser has had a moment to deliver the pending stream error.
++    const scheduleRecovery = () => {
++      recover();
++      if (recoveryTimer !== undefined) window.clearTimeout(recoveryTimer);
++      recoveryTimer = window.setTimeout(recover, 500);
++    };
++
++    document.addEventListener("visibilitychange", scheduleRecovery);
++    window.addEventListener("pageshow", scheduleRecovery);
++    window.addEventListener("online", scheduleRecovery);
++    return () => {
++      if (recoveryTimer !== undefined) window.clearTimeout(recoveryTimer);
++      document.removeEventListener("visibilitychange", scheduleRecovery);
++      window.removeEventListener("pageshow", scheduleRecovery);
++      window.removeEventListener("online", scheduleRecovery);
++    };
++  }, [tReadiness]);
++
+   const onMessageSelection = useCallback(
+     (nodeId: number) => {
+       updateCurrentSelectedNodeForDocDisplay(nodeId);

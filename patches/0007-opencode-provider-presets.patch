@@ -1,0 +1,1478 @@
+diff --git a/backend/onyx/chat/process_message.py b/backend/onyx/chat/process_message.py
+index 3265ec9..d4892b2 100644
+--- a/backend/onyx/chat/process_message.py
++++ b/backend/onyx/chat/process_message.py
+@@ -126,6 +126,7 @@ from onyx.llm.factory import (
+ from onyx.llm.interfaces import LLM, LLMUserIdentity
+ from onyx.llm.models import ReasoningEffort, UserChatDefaults
+ from onyx.llm.override_models import LLMOverride
++from onyx.llm.well_known_providers.constants import OPENCODE_SESSION_HEADER
+ from onyx.microvm.configs import HARNESS_SANDBOX_ENABLED
+ from onyx.natural_language_processing.utils import get_tokenizer
+ from onyx.onyxbot.slack.models import SlackContext
+@@ -346,6 +347,12 @@ def prepare_chat_turn(
+     try:
+         with get_session_with_current_tenant() as db_session:
+             chat_session = _load_session(new_msg_req, user, db_session)
++            # Console routes Go conversations by this stable ID. The factory
++            # strips it for providers that do not use it.
++            litellm_additional_headers = {
++                **(litellm_additional_headers or {}),
++                OPENCODE_SESSION_HEADER: f"ses_{chat_session.id}",
++            }
+             # Reserve the session before model setup or changes to its message tree.
+             if handed_admission is None:
+                 admission.claim(chat_session.id)
+diff --git a/backend/onyx/llm/api_surfaces.py b/backend/onyx/llm/api_surfaces.py
+index 84bfa6c..fe7f689 100644
+--- a/backend/onyx/llm/api_surfaces.py
++++ b/backend/onyx/llm/api_surfaces.py
+@@ -36,6 +36,8 @@ OPENAI_COMPATIBLE_SURFACES = frozenset(
+ 
+ _STATIC_SURFACES: dict[str, LlmApiSurface] = {
+     LlmProviderNames.OPENAI_COMPATIBLE: LlmApiSurface.OPENAI_CHAT_COMPLETIONS,
++    LlmProviderNames.OPENCODE_GO: LlmApiSurface.OPENAI_CHAT_COMPLETIONS,
++    LlmProviderNames.OPENCODE_ZEN: LlmApiSurface.OPENAI_CHAT_COMPLETIONS,
+     LlmProviderNames.NEBIUS_TOKENFACTORY: LlmApiSurface.OPENAI_CHAT_COMPLETIONS,
+ }
+ 
+diff --git a/backend/onyx/llm/constants.py b/backend/onyx/llm/constants.py
+index b272353..b1e9cf9 100644
+--- a/backend/onyx/llm/constants.py
++++ b/backend/onyx/llm/constants.py
+@@ -30,6 +30,8 @@ class LlmProviderNames(str, Enum):
+     LITELLM_PROXY = "litellm_proxy"
+     BIFROST = "bifrost"
+     OPENAI_COMPATIBLE = "openai_compatible"
++    OPENCODE_GO = "opencode_go"
++    OPENCODE_ZEN = "opencode_zen"
+     NEBIUS_TOKENFACTORY = "nebius_tokenfactory"
+     PORTKEY = "portkey"
+     VERCEL_AI_GATEWAY = "vercel_ai_gateway"
+@@ -64,6 +66,8 @@ WELL_KNOWN_PROVIDER_NAMES = [
+     LlmProviderNames.LITELLM_PROXY,
+     LlmProviderNames.BIFROST,
+     LlmProviderNames.OPENAI_COMPATIBLE,
++    LlmProviderNames.OPENCODE_GO,
++    LlmProviderNames.OPENCODE_ZEN,
+     LlmProviderNames.NEBIUS_TOKENFACTORY,
+     LlmProviderNames.PORTKEY,
+     LlmProviderNames.VERCEL_AI_GATEWAY,
+@@ -88,6 +92,8 @@ PROVIDER_DISPLAY_NAMES: dict[str, str] = {
+     LlmProviderNames.LITELLM_PROXY: "LiteLLM Proxy",
+     LlmProviderNames.BIFROST: "Bifrost",
+     LlmProviderNames.OPENAI_COMPATIBLE: "OpenAI-Compatible",
++    LlmProviderNames.OPENCODE_GO: "OpenCode Go",
++    LlmProviderNames.OPENCODE_ZEN: "OpenCode Zen",
+     LlmProviderNames.NEBIUS_TOKENFACTORY: "Nebius TokenFactory",
+     LlmProviderNames.PORTKEY: "Portkey",
+     LlmProviderNames.VERCEL_AI_GATEWAY: "Vercel AI Gateway",
+@@ -182,6 +188,8 @@ AGGREGATOR_PROVIDERS: set[str] = {
+     LlmProviderNames.LITELLM_PROXY,
+     LlmProviderNames.BIFROST,
+     LlmProviderNames.OPENAI_COMPATIBLE,
++    LlmProviderNames.OPENCODE_GO,
++    LlmProviderNames.OPENCODE_ZEN,
+     LlmProviderNames.NEBIUS_TOKENFACTORY,
+     LlmProviderNames.PORTKEY,
+     LlmProviderNames.VERCEL_AI_GATEWAY,
+@@ -208,6 +216,8 @@ DYNAMIC_LLM_PROVIDERS: frozenset[str] = frozenset(
+         LlmProviderNames.LM_STUDIO,
+         LlmProviderNames.BIFROST,
+         LlmProviderNames.OPENAI_COMPATIBLE,
++        LlmProviderNames.OPENCODE_GO,
++        LlmProviderNames.OPENCODE_ZEN,
+     }
+ )
+ 
+diff --git a/backend/onyx/llm/factory.py b/backend/onyx/llm/factory.py
+index 3b61efa..32429c6 100644
+--- a/backend/onyx/llm/factory.py
++++ b/backend/onyx/llm/factory.py
+@@ -1,5 +1,6 @@
+ from collections.abc import Callable
+ from functools import lru_cache
++from uuid import uuid4
+ 
+ from pydantic import JsonValue
+ from sqlalchemy.orm import Session
+@@ -36,6 +37,7 @@ from onyx.llm.utils import (
+     model_supports_image_input,
+ )
+ from onyx.llm.well_known_providers.constants import (
++    OPENCODE_SESSION_HEADER,
+     PROVIDERS_WITH_SPECIAL_API_KEY_HANDLING,
+ )
+ from onyx.natural_language_processing.utils import get_tokenizer
+@@ -574,6 +576,17 @@ def get_llm(
+ 
+     extra_headers = build_llm_extra_headers(additional_headers)
+ 
++    # Only Console reads this conversation ID. Never forward it to another
++    # provider, even when the chat passed it in the shared header map. Calls
++    # outside a chat turn still need a session, so give them a one-off ID.
++    if provider in (
++        LlmProviderNames.OPENCODE_GO,
++        LlmProviderNames.OPENCODE_ZEN,
++    ):
++        extra_headers.setdefault(OPENCODE_SESSION_HEADER, f"ses_{uuid4()}")
++    else:
++        extra_headers.pop(OPENCODE_SESSION_HEADER, None)
++
+     # Some providers (e.g. LM Studio) carry an optional Bearer token in
+     # custom_config that must be turned into an Authorization header.
+     provider_extra_headers = _build_provider_extra_headers(provider, custom_config)
+diff --git a/backend/onyx/llm/well_known_providers/constants.py b/backend/onyx/llm/well_known_providers/constants.py
+index 3e96162..41c01bb 100644
+--- a/backend/onyx/llm/well_known_providers/constants.py
++++ b/backend/onyx/llm/well_known_providers/constants.py
+@@ -21,6 +21,17 @@ BIFROST_DEFAULT_API_MODE = BIFROST_API_MODE_CHAT_COMPLETIONS
+ 
+ OPENAI_COMPATIBLE_PROVIDER_NAME = "openai_compatible"
+ 
++OPENCODE_GO_PROVIDER_NAME = "opencode_go"
++# Chat Completions base for Go. Console also exposes /inference/go/v1/models.
++OPENCODE_GO_DEFAULT_API_BASE = "https://opencode.ai/inference/go/openai/v1"
++OPENCODE_GO_MODELS_URL = "https://opencode.ai/inference/go/v1/models"
++OPENCODE_ZEN_PROVIDER_NAME = "opencode_zen"
++# Chat Completions base for pay-as-you-go Console models.
++OPENCODE_ZEN_DEFAULT_API_BASE = "https://opencode.ai/inference/openai/v1"
++OPENCODE_ZEN_MODELS_URL = "https://opencode.ai/inference/v1/models"
++# Console requires a stable conversation ID on Go chat requests.
++OPENCODE_SESSION_HEADER = "x-opencode-session"
++
+ NEBIUS_TOKENFACTORY_PROVIDER_NAME = "nebius_tokenfactory"
+ 
+ VERCEL_AI_GATEWAY_PROVIDER_NAME = "vercel_ai_gateway"
+diff --git a/backend/onyx/llm/well_known_providers/llm_provider_options.py b/backend/onyx/llm/well_known_providers/llm_provider_options.py
+index a0348b7..084b2e4 100644
+--- a/backend/onyx/llm/well_known_providers/llm_provider_options.py
++++ b/backend/onyx/llm/well_known_providers/llm_provider_options.py
+@@ -35,6 +35,8 @@ from onyx.llm.well_known_providers.constants import (
+     OLLAMA_PROVIDER_NAME,
+     OPENAI_COMPATIBLE_PROVIDER_NAME,
+     OPENAI_PROVIDER_NAME,
++    OPENCODE_GO_PROVIDER_NAME,
++    OPENCODE_ZEN_PROVIDER_NAME,
+     OPENROUTER_PROVIDER_NAME,
+     PORTKEY_PROVIDER_NAME,
+     VERCEL_AI_GATEWAY_PROVIDER_NAME,
+@@ -72,6 +74,8 @@ def _get_provider_to_models_map() -> dict[str, list[str]]:
+         LITELLM_PROXY_PROVIDER_NAME: [],  # Dynamic - fetched from LiteLLM proxy API
+         BIFROST_PROVIDER_NAME: [],  # Dynamic - fetched from Bifrost API
+         OPENAI_COMPATIBLE_PROVIDER_NAME: [],  # Dynamic - fetched from OpenAI-compatible API
++        OPENCODE_GO_PROVIDER_NAME: [],  # Dynamic - fetched from the Go /models
++        OPENCODE_ZEN_PROVIDER_NAME: [],  # Dynamic - fetched from the Zen /models
+         NEBIUS_TOKENFACTORY_PROVIDER_NAME: [],  # Dynamic - fetched from /v1/models
+         PORTKEY_PROVIDER_NAME: [],  # Dynamic - fetched from the Portkey gateway
+         VERCEL_AI_GATEWAY_PROVIDER_NAME: [],  # Dynamic - fetched from the public catalog
+@@ -333,6 +337,8 @@ def get_provider_display_name(provider_name: str) -> str:
+         OPENROUTER_PROVIDER_NAME: "OpenRouter",
+         LITELLM_PROXY_PROVIDER_NAME: "LiteLLM Proxy",
+         OPENAI_COMPATIBLE_PROVIDER_NAME: "OpenAI-Compatible",
++        OPENCODE_GO_PROVIDER_NAME: "OpenCode Go",
++        OPENCODE_ZEN_PROVIDER_NAME: "OpenCode Zen",
+         NEBIUS_TOKENFACTORY_PROVIDER_NAME: "Nebius TokenFactory",
+         PORTKEY_PROVIDER_NAME: "Portkey",
+         VERCEL_AI_GATEWAY_PROVIDER_NAME: "Vercel AI Gateway",
+diff --git a/backend/onyx/server/manage/llm/api.py b/backend/onyx/server/manage/llm/api.py
+index 3fc8966..76cdb16 100644
+--- a/backend/onyx/server/manage/llm/api.py
++++ b/backend/onyx/server/manage/llm/api.py
+@@ -92,6 +92,10 @@ from onyx.llm.well_known_providers.constants import (
+     AWS_ROLE_NAME_KWARG,
+     AWS_ROLE_NAME_KWARG_ENV_VAR_FORMAT,
+     LM_STUDIO_API_KEY_CONFIG_KEY,
++    OPENCODE_GO_DEFAULT_API_BASE,
++    OPENCODE_GO_MODELS_URL,
++    OPENCODE_ZEN_DEFAULT_API_BASE,
++    OPENCODE_ZEN_MODELS_URL,
+     VERCEL_AI_GATEWAY_DEFAULT_API_BASE,
+     VERTEX_AUTH_METHOD_KWARG,
+     VERTEX_AUTH_METHOD_SERVICE_ACCOUNT,
+@@ -137,6 +141,7 @@ from onyx.server.manage.llm.models import (
+     OllamaModelsRequest,
+     OpenAICompatibleFinalModelResponse,
+     OpenAICompatibleModelsRequest,
++    OpenCodeModelsRequest,
+     OpenRouterFinalModelResponse,
+     OpenRouterModelDetails,
+     OpenRouterModelsRequest,
+@@ -2702,6 +2707,7 @@ def _get_openai_compatible_models_response(
+     url: str,
+     source_name: str,
+     api_key: str | None = None,
++    user_agent: str | None = None,
+ ) -> dict:
+     """Fetch model metadata from an OpenAI-compatible `/models` endpoint."""
+     headers = {
+@@ -2711,11 +2717,19 @@ def _get_openai_compatible_models_response(
+     }
+     if not api_key:
+         headers.pop("Authorization")
++    if user_agent:
++        headers["User-Agent"] = user_agent
+ 
+     try:
+         response = httpx.get(url, headers=headers, timeout=10.0)
+         response.raise_for_status()
+-        return response.json()
++        payload = response.json()
++        if not isinstance(payload, dict):
++            raise OnyxError(
++                OnyxErrorCode.BAD_GATEWAY,
++                f"{source_name} returned an invalid models response.",
++            )
++        return payload
+     except httpx.HTTPStatusError as e:
+         if e.response.status_code == 401:
+             raise OnyxError(
+@@ -3094,6 +3108,148 @@ def get_openai_compatible_server_available_models(
+     return sorted_results
+ 
+ 
++_OPENCODE_BASE_URLS = {
++    "go": OPENCODE_GO_DEFAULT_API_BASE,
++    "zen": OPENCODE_ZEN_DEFAULT_API_BASE,
++}
++_OPENCODE_MODELS_URLS = {
++    "go": OPENCODE_GO_MODELS_URL,
++    "zen": OPENCODE_ZEN_MODELS_URL,
++}
++_OPENCODE_PROVIDER_NAMES = {
++    "go": LlmProviderNames.OPENCODE_GO,
++    "zen": LlmProviderNames.OPENCODE_ZEN,
++}
++_OPENCODE_USER_AGENT = (
++    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
++    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
++)
++
++
++def _opencode_payload_capabilities(model: dict) -> tuple[bool, bool]:
++    """Read optional capability hints without assuming a catalog schema."""
++    modalities = model.get("modalities")
++    architecture = model.get("architecture")
++    capabilities = model.get("capabilities")
++    if not isinstance(modalities, dict):
++        modalities = {}
++    if not isinstance(architecture, dict):
++        architecture = {}
++    if not isinstance(capabilities, dict):
++        capabilities = {}
++    input_modalities = modalities.get("input") or []
++    architecture_input = architecture.get("input_modalities") or []
++    supported_parameters = model.get("supported_parameters") or []
++    supports_image = (
++        isinstance(input_modalities, list) and "image" in input_modalities
++    ) or (isinstance(architecture_input, list) and "image" in architecture_input)
++    supports_reasoning = (
++        isinstance(supported_parameters, list) and "reasoning" in supported_parameters
++    ) or capabilities.get("reasoning") is True
++    return supports_image, supports_reasoning
++
++
++def fetch_opencode_models(
++    plan: str, api_key: str | None
++) -> list[OpenAICompatibleFinalModelResponse]:
++    """Fetch OpenCode models from the fixed endpoint for one plan."""
++    models_url = _OPENCODE_MODELS_URLS.get(plan)
++    if models_url is None:
++        raise OnyxError(
++            OnyxErrorCode.VALIDATION_ERROR,
++            "Unknown OpenCode plan. Expected 'go' or 'zen'.",
++        )
++
++    response_json = _get_openai_compatible_models_response(
++        url=models_url,
++        source_name="OpenCode",
++        api_key=api_key,
++        user_agent=_OPENCODE_USER_AGENT,
++    )
++    models = response_json.get("data", [])
++    if not isinstance(models, list) or not models:
++        raise OnyxError(
++            OnyxErrorCode.VALIDATION_ERROR,
++            "No models found from the OpenCode endpoint.",
++        )
++
++    results: list[OpenAICompatibleFinalModelResponse] = []
++    for model in models:
++        if not isinstance(model, dict):
++            continue
++        model_id = str(model.get("id") or "")
++        if not model_id or is_non_chat_model(model_id):
++            continue
++        display_name = str(model.get("name") or model_id)
++        payload_image, payload_reasoning = _opencode_payload_capabilities(model)
++        context_length = model.get("context_length") or model.get("context_window")
++        results.append(
++            OpenAICompatibleFinalModelResponse(
++                name=model_id,
++                display_name=display_name,
++                max_input_tokens=(
++                    context_length if isinstance(context_length, int) else None
++                ),
++                supports_image_input=payload_image,
++                supports_reasoning=payload_reasoning
++                or is_reasoning_model(model_id, display_name),
++            )
++        )
++
++    if not results:
++        raise OnyxError(
++            OnyxErrorCode.VALIDATION_ERROR,
++            "No compatible chat models found from the OpenCode endpoint.",
++        )
++    return sorted(results, key=lambda model: model.name.lower())
++
++
++@admin_router.post("/opencode/available-models")
++def get_opencode_available_models(
++    request: OpenCodeModelsRequest,
++    _: User = Depends(require_permission(Permission.MANAGE_LLMS)),
++    db_session: Session = Depends(get_session),
++) -> list[OpenAICompatibleFinalModelResponse]:
++    """Fetch models for OpenCode Go or Zen using the plan's fixed base URL."""
++    api_base = _OPENCODE_BASE_URLS.get(request.plan)
++    if api_base is None:
++        raise OnyxError(
++            OnyxErrorCode.VALIDATION_ERROR,
++            "Unknown OpenCode plan. Expected 'go' or 'zen'.",
++        )
++    if request.provider_id is not None:
++        provider = fetch_existing_llm_provider_by_id(request.provider_id, db_session)
++        if (
++            provider is None
++            or provider.provider != _OPENCODE_PROVIDER_NAMES[request.plan]
++        ):
++            raise OnyxError(
++                OnyxErrorCode.VALIDATION_ERROR,
++                "Model discovery requires an OpenCode provider for this plan.",
++            )
++    api_key = _resolve_api_key(
++        request.api_key, request.provider_id, api_base, db_session
++    )
++    results = fetch_opencode_models(request.plan, api_key)
++    if request.provider_id is not None:
++        _sync_fetched_models(
++            db_session=db_session,
++            provider_id=request.provider_id,
++            models=[
++                SyncModelEntry(
++                    name=model.name,
++                    display_name=model.display_name,
++                    max_input_tokens=model.max_input_tokens,
++                    supports_image_input=model.supports_image_input,
++                    supports_reasoning=model.supports_reasoning,
++                )
++                for model in results
++            ],
++            source_label=f"OpenCode {request.plan.title()}",
++        )
++    return results
++
++
+ def _get_openai_compatible_server_response(
+     api_base: str, api_key: str | None = None
+ ) -> dict:
+diff --git a/backend/onyx/server/manage/llm/models.py b/backend/onyx/server/manage/llm/models.py
+index 1865703..3fba137 100644
+--- a/backend/onyx/server/manage/llm/models.py
++++ b/backend/onyx/server/manage/llm/models.py
+@@ -2,7 +2,7 @@ from __future__ import annotations
+ 
+ from enum import StrEnum
+ from functools import cached_property
+-from typing import TYPE_CHECKING, Any, Generic, TypeVar
++from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
+ 
+ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+ 
+@@ -952,6 +952,12 @@ class OpenAICompatibleFinalModelResponse(BaseModel):
+     supports_reasoning: bool
+ 
+ 
++class OpenCodeModelsRequest(BaseModel):
++    plan: Literal["go", "zen"]
++    api_key: str | None = None
++    provider_id: int | None = None
++
++
+ # Vercel AI Gateway dynamic models fetch
+ class VercelAIGatewayModelsRequest(BaseModel):
+     # The catalog is public, so api_base alone is enough to list models.
+diff --git a/backend/tests/unit/onyx/llm/test_factory.py b/backend/tests/unit/onyx/llm/test_factory.py
+index ecfbb2a..6e20e9f 100644
+--- a/backend/tests/unit/onyx/llm/test_factory.py
++++ b/backend/tests/unit/onyx/llm/test_factory.py
+@@ -36,6 +36,7 @@ from onyx.llm.override_models import LLMOverride
+ from onyx.llm.well_known_providers.constants import (
+     BIFROST_PROVIDER_NAME,
+     LM_STUDIO_API_KEY_CONFIG_KEY,
++    OPENCODE_SESSION_HEADER,
+ )
+ from onyx.server.manage.llm.models import LLMProviderView, ModelConfigurationView
+ from onyx.utils.sensitive import SensitiveValue
+@@ -79,6 +80,48 @@ def test_build_provider_extra_headers_ignores_legacy_ollama_custom_config() -> N
+     assert headers == {}
+ 
+ 
++def test_opencode_session_header_reaches_console_provider() -> None:
++    llm = get_llm(
++        provider=LlmProviderNames.OPENCODE_GO,
++        model="deepseek-v4.1-flash",
++        max_input_tokens=128000,
++        deployment_name=None,
++        api_key="test-key",
++        api_base="https://opencode.ai/inference/go/openai/v1",
++        additional_headers={OPENCODE_SESSION_HEADER: "ses_test"},
++    )
++
++    assert llm._model_kwargs["extra_headers"][OPENCODE_SESSION_HEADER] == "ses_test"
++
++
++def test_opencode_session_header_is_generated_without_a_chat_session() -> None:
++    llm = get_llm(
++        provider=LlmProviderNames.OPENCODE_GO,
++        model="deepseek-v4.1-flash",
++        max_input_tokens=128000,
++        deployment_name=None,
++        api_key="test-key",
++        api_base="https://opencode.ai/inference/go/openai/v1",
++    )
++
++    value = llm._model_kwargs["extra_headers"][OPENCODE_SESSION_HEADER]
++    assert isinstance(value, str)
++    assert value.startswith("ses_")
++
++
++def test_opencode_session_header_is_not_forwarded_to_other_providers() -> None:
++    llm = get_llm(
++        provider=LlmProviderNames.OPENAI,
++        model="gpt-4",
++        max_input_tokens=128000,
++        deployment_name=None,
++        api_key="test-key",
++        additional_headers={OPENCODE_SESSION_HEADER: "ses_test"},
++    )
++
++    assert OPENCODE_SESSION_HEADER not in llm._model_kwargs.get("extra_headers", {})
++
++
+ def _build_provider_view(
+     provider: str,
+     max_input_tokens: int | None,
+diff --git a/backend/tests/unit/onyx/llm/test_opencode_providers.py b/backend/tests/unit/onyx/llm/test_opencode_providers.py
+new file mode 100644
+index 0000000..c0a4baf
+--- /dev/null
++++ b/backend/tests/unit/onyx/llm/test_opencode_providers.py
+@@ -0,0 +1,202 @@
++from types import SimpleNamespace
++from typing import cast
++from unittest.mock import patch
++
++import httpx
++import pytest
++from sqlalchemy.orm import Session
++
++from onyx.db.models import User
++from onyx.error_handling.exceptions import OnyxError
++from onyx.llm.api_surfaces import LlmApiSurface, resolve_api_surface
++from onyx.llm.constants import WELL_KNOWN_PROVIDER_NAMES, LlmProviderNames
++from onyx.llm.well_known_providers.constants import (
++    OPENCODE_GO_DEFAULT_API_BASE,
++    OPENCODE_ZEN_DEFAULT_API_BASE,
++)
++from onyx.llm.well_known_providers.llm_provider_options import (
++    fetch_models_for_provider,
++    get_provider_display_name,
++)
++
++
++def test_opencode_providers_are_registered() -> None:
++    assert LlmProviderNames.OPENCODE_GO.value == "opencode_go"
++    assert LlmProviderNames.OPENCODE_ZEN.value == "opencode_zen"
++    assert LlmProviderNames.OPENCODE_GO in WELL_KNOWN_PROVIDER_NAMES
++    assert LlmProviderNames.OPENCODE_ZEN in WELL_KNOWN_PROVIDER_NAMES
++    assert get_provider_display_name("opencode_go") == "OpenCode Go"
++    assert get_provider_display_name("opencode_zen") == "OpenCode Zen"
++    assert OPENCODE_GO_DEFAULT_API_BASE == "https://opencode.ai/inference/go/openai/v1"
++    assert OPENCODE_ZEN_DEFAULT_API_BASE == "https://opencode.ai/inference/openai/v1"
++    assert fetch_models_for_provider("opencode_go") == []
++    assert fetch_models_for_provider("opencode_zen") == []
++    assert (
++        resolve_api_surface("opencode_go", None)
++        is LlmApiSurface.OPENAI_CHAT_COMPLETIONS
++    )
++    assert (
++        resolve_api_surface("opencode_zen", None)
++        is LlmApiSurface.OPENAI_CHAT_COMPLETIONS
++    )
++
++
++def test_opencode_go_model_fetch_uses_fixed_url(monkeypatch) -> None:
++    from onyx.server.manage.llm import api
++
++    captured = {}
++
++    def fake_get(url, headers, timeout):
++        captured["url"] = url
++        captured["headers"] = headers
++        return httpx.Response(
++            200,
++            json={
++                "data": [
++                    {
++                        "id": "deepseek-v4.1-flash",
++                        "name": "DeepSeek V4.1 Flash",
++                        "context_length": 128000,
++                        "modalities": {"input": ["text", "image"]},
++                        "supported_parameters": ["tools", "reasoning"],
++                    }
++                ]
++            },
++            request=httpx.Request("GET", url),
++        )
++
++    monkeypatch.setattr(api.httpx, "get", fake_get)
++    models = api.fetch_opencode_models("go", "secret-key")
++    assert captured["url"] == "https://opencode.ai/inference/go/v1/models"
++    assert captured["headers"]["Authorization"] == "Bearer secret-key"
++    assert "Mozilla" in captured["headers"]["User-Agent"]
++    assert models[0].name == "deepseek-v4.1-flash"
++    assert models[0].max_input_tokens == 128000
++    assert models[0].supports_image_input is True
++    assert models[0].supports_reasoning is True
++    assert "secret-key" not in str(models)
++
++
++def test_opencode_rejects_unknown_plan() -> None:
++    from onyx.server.manage.llm import api
++
++    with pytest.raises(OnyxError):
++        api.fetch_opencode_models("bad", "secret-key")
++
++
++def test_opencode_auth_error_does_not_echo_key(monkeypatch) -> None:
++    from onyx.server.manage.llm import api
++
++    def fake_get(url, headers, timeout):
++        return httpx.Response(
++            401,
++            json={"error": "invalid"},
++            request=httpx.Request("GET", url),
++        )
++
++    monkeypatch.setattr(api.httpx, "get", fake_get)
++    with pytest.raises(OnyxError) as error:
++        api.fetch_opencode_models("zen", "secret-key")
++    assert "secret-key" not in str(error.value)
++
++
++def test_opencode_empty_catalog_is_rejected(monkeypatch) -> None:
++    from onyx.server.manage.llm import api
++
++    def fake_get(url, headers, timeout):
++        return httpx.Response(
++            200,
++            json={"data": []},
++            request=httpx.Request("GET", url),
++        )
++
++    monkeypatch.setattr(api.httpx, "get", fake_get)
++    with pytest.raises(OnyxError):
++        api.fetch_opencode_models("zen", "secret-key")
++
++
++def test_opencode_non_dict_catalog_is_rejected(monkeypatch) -> None:
++    from onyx.server.manage.llm import api
++
++    def fake_get(url, headers, timeout):
++        return httpx.Response(
++            200,
++            json=[],
++            request=httpx.Request("GET", url),
++        )
++
++    monkeypatch.setattr(api.httpx, "get", fake_get)
++    with pytest.raises(OnyxError):
++        api.fetch_opencode_models("go", "secret-key")
++
++
++def test_opencode_endpoint_rejects_provider_for_other_plan() -> None:
++    from onyx.server.manage.llm import api
++    from onyx.server.manage.llm.models import OpenCodeModelsRequest
++
++    with (
++        patch.object(
++            api,
++            "fetch_existing_llm_provider_by_id",
++            return_value=SimpleNamespace(provider="opencode_zen"),
++        ),
++        pytest.raises(OnyxError),
++    ):
++        api.get_opencode_available_models(
++            request=OpenCodeModelsRequest(
++                plan="go", api_key="secret-key", provider_id=7
++            ),
++            _=cast(User, None),
++            db_session=cast(Session, None),
++        )
++
++
++def test_opencode_endpoint_uses_fixed_base_and_syncs(monkeypatch) -> None:
++    from onyx.server.manage.llm import api
++    from onyx.server.manage.llm.models import (
++        OpenAICompatibleFinalModelResponse,
++        OpenCodeModelsRequest,
++    )
++
++    captured: dict[str, object] = {}
++
++    monkeypatch.setattr(
++        api,
++        "fetch_existing_llm_provider_by_id",
++        lambda provider_id, db_session: SimpleNamespace(provider="opencode_go"),
++    )
++
++    def fake_resolve(api_key, provider_id, api_base, db_session):
++        captured["api_base"] = api_base
++        return "resolved-key"
++
++    def fake_sync(**kwargs):
++        captured["sync"] = kwargs
++
++    monkeypatch.setattr(api, "_resolve_api_key", fake_resolve)
++    monkeypatch.setattr(
++        api,
++        "fetch_opencode_models",
++        lambda plan, api_key: [
++            OpenAICompatibleFinalModelResponse(
++                name="deepseek-v4.1-flash",
++                display_name="DeepSeek V4.1 Flash",
++                max_input_tokens=128000,
++                supports_image_input=False,
++                supports_reasoning=False,
++            )
++        ],
++    )
++    monkeypatch.setattr(api, "_sync_fetched_models", fake_sync)
++
++    results = api.get_opencode_available_models(
++        request=OpenCodeModelsRequest(plan="go", api_key="masked-key", provider_id=7),
++        _=cast(User, None),
++        db_session=cast(Session, None),
++    )
++
++    assert captured["api_base"] == "https://opencode.ai/inference/go/openai/v1"
++    sync = cast(dict, captured["sync"])
++    assert sync["provider_id"] == 7
++    assert sync["models"][0].name == "deepseek-v4.1-flash"
++    assert results[0].name == "deepseek-v4.1-flash"
+diff --git a/web/lib/opal/src/logos/Logos.test.tsx b/web/lib/opal/src/logos/Logos.test.tsx
+index 6a256ca..6ff8687 100644
+--- a/web/lib/opal/src/logos/Logos.test.tsx
++++ b/web/lib/opal/src/logos/Logos.test.tsx
+@@ -4,6 +4,7 @@ import {
+   SvgCognirvaWordmark,
+   SvgGmail,
+   SvgGoogleDrive,
++  SvgOpenCode,
+ } from "@opal/logos";
+ 
+ describe("SvgCognirvaLogo", () => {
+@@ -26,6 +27,23 @@ describe("SvgCognirvaWordmark", () => {
+   });
+ });
+ 
++describe("SvgOpenCode", () => {
++  it("keeps the official 4:5 mark and two ink tones", () => {
++    const { container, getByText } = render(<SvgOpenCode size={16} />);
++
++    const svg = container.querySelector("svg");
++    expect(svg).toHaveAttribute("viewBox", "0 0 240 300");
++    expect(svg).toHaveAttribute("width", "16");
++    expect(svg).toHaveAttribute("height", "20");
++    expect(getByText("OpenCode")).toBeInTheDocument();
++
++    const paths = svg?.querySelectorAll("path");
++    expect(paths).toHaveLength(2);
++    expect(paths?.[0]).toHaveAttribute("fill-opacity", "0.2");
++    expect(paths?.[1]).toHaveAttribute("fill", "currentColor");
++  });
++});
++
+ describe.each([
+   ["SvgGmail", SvgGmail],
+   ["SvgGoogleDrive", SvgGoogleDrive],
+diff --git a/web/lib/opal/src/logos/index.ts b/web/lib/opal/src/logos/index.ts
+index b356c60..05e7a0a 100644
+--- a/web/lib/opal/src/logos/index.ts
++++ b/web/lib/opal/src/logos/index.ts
+@@ -72,6 +72,7 @@ export { default as SvgOnyxLogo } from "@opal/logos/onyx-logo";
+ export { default as SvgOnyxLogoWordmark } from "@opal/logos/onyx-logo-wordmark";
+ export { default as SvgOnyxWordmark } from "@opal/logos/onyx-wordmark";
+ export { default as SvgOpenAI } from "@opal/logos/openai";
++export { default as SvgOpenCode } from "@opal/logos/opencode";
+ export { default as SvgOpenRouter } from "@opal/logos/openrouter";
+ export { default as SvgOracle } from "@opal/logos/oracle";
+ export { default as SvgOutline } from "@opal/logos/outline";
+diff --git a/web/lib/opal/src/logos/opencode.tsx b/web/lib/opal/src/logos/opencode.tsx
+new file mode 100644
+index 0000000..c7e5ec6
+--- /dev/null
++++ b/web/lib/opal/src/logos/opencode.tsx
+@@ -0,0 +1,23 @@
++import type { IconProps } from "@opal/types";
++
++/**
++ * Official OpenCode mark from https://opencode.ai/brand.
++ * The inner shade uses the brand's 20% ink tone. OpenCode is a trademark of
++ * Anomaly; this mark identifies the integration only.
++ */
++const SvgOpenCode = ({ size, ...props }: IconProps) => (
++  <svg
++    width={size}
++    height={size === undefined ? undefined : size * 1.25}
++    viewBox="0 0 240 300"
++    fill="none"
++    xmlns="http://www.w3.org/2000/svg"
++    {...props}
++  >
++    <title>OpenCode</title>
++    <path d="M180 240H60V120H180V240Z" fill="currentColor" fillOpacity={0.2} />
++    <path d="M180 60H60V240H180V60ZM240 300H0V0H240V300Z" fill="currentColor" />
++  </svg>
++);
++
++export default SvgOpenCode;
+diff --git a/web/src/i18n/messages/ar.json b/web/src/i18n/messages/ar.json
+index 575aacb..56d28b9 100644
+--- a/web/src/i18n/messages/ar.json
++++ b/web/src/i18n/messages/ar.json
+@@ -7003,6 +7003,15 @@
+           },
+           "description": "اربط نماذج سحابية أو مستضافة ذاتيًا أخرى عبر نقاط نهاية متوافقة مع OpenAI."
+         },
++        "openCode": {
++          "apiBaseField": {
++            "description": "يرسل هذا الإعداد المسبق الطلبات إلى نقطة النهاية الثابتة لهذه الخطة. لاستخدام نقطة نهاية أخرى، أضف موفّر OpenAI-Compatible بدلاً من ذلك."
++          },
++          "apiKeyField": {
++            "description": "الصق مفتاح OpenCode API الخاص بك. أنشئ واحدًا على [opencode.ai/auth](https://opencode.ai/auth)."
++          },
++          "chatCompletionsNote": "تدعم المرحلة 1 نماذج OpenAI Chat Completions. نماذج GPT التي تحتاج إلى Responses API ونماذج Claude التي تحتاج إلى Anthropic API غير مشمولة بعد."
++        },
+         "openRouter": {
+           "apiBaseField": {
+             "description": "الصق عنوان URL لنقطة نهاية متوافقة مع OpenRouter أو استخدم OpenRouter API مباشرة.",
+diff --git a/web/src/i18n/messages/de.json b/web/src/i18n/messages/de.json
+index 2c8d82e..43398a5 100644
+--- a/web/src/i18n/messages/de.json
++++ b/web/src/i18n/messages/de.json
+@@ -7003,6 +7003,15 @@
+           },
+           "description": "Verbinden Sie andere Cloud-Modelle oder selbst gehostete Modelle über OpenAI-kompatible Endpunkte."
+         },
++        "openCode": {
++          "apiBaseField": {
++            "description": "Diese Voreinstellung sendet Anfragen an den festen Endpunkt dieses Tarifs. Für einen anderen Endpunkt fügen Sie stattdessen einen OpenAI-kompatiblen Anbieter hinzu."
++          },
++          "apiKeyField": {
++            "description": "Fügen Sie Ihren OpenCode-API-Schlüssel ein. Erstellen Sie einen unter [opencode.ai/auth](https://opencode.ai/auth)."
++          },
++          "chatCompletionsNote": "Phase 1 unterstützt OpenAI-Chat-Completions-Modelle. GPT-Modelle, die die Responses-API benötigen, und Claude-Modelle, die die Anthropic-API benötigen, sind noch nicht abgedeckt."
++        },
+         "openRouter": {
+           "apiBaseField": {
+             "description": "Fügen Sie Ihre OpenRouter-kompatible Endpunkt-URL ein oder verwenden Sie die OpenRouter-API direkt.",
+diff --git a/web/src/i18n/messages/en.json b/web/src/i18n/messages/en.json
+index a75358b..99cc54c 100644
+--- a/web/src/i18n/messages/en.json
++++ b/web/src/i18n/messages/en.json
+@@ -7003,6 +7003,15 @@
+           },
+           "description": "Connect from other cloud or self-hosted models via OpenAI-compatible endpoints."
+         },
++        "openCode": {
++          "apiBaseField": {
++            "description": "This preset sends requests to the fixed endpoint for this plan. To use a different endpoint, add an OpenAI-Compatible provider instead."
++          },
++          "apiKeyField": {
++            "description": "Paste your OpenCode API key. Create one at [opencode.ai/auth](https://opencode.ai/auth)."
++          },
++          "chatCompletionsNote": "Phase 1 supports OpenAI Chat Completions models. GPT models that need the Responses API and Claude models that need the Anthropic API are not covered yet."
++        },
+         "openRouter": {
+           "apiBaseField": {
+             "description": "Paste your OpenRouter-compatible endpoint URL or use OpenRouter API directly.",
+diff --git a/web/src/i18n/messages/es.json b/web/src/i18n/messages/es.json
+index c800e8b..e983bb4 100644
+--- a/web/src/i18n/messages/es.json
++++ b/web/src/i18n/messages/es.json
+@@ -7003,6 +7003,15 @@
+           },
+           "description": "Conéctate a otros modelos en la nube o autoalojados mediante endpoints compatibles con OpenAI."
+         },
++        "openCode": {
++          "apiBaseField": {
++            "description": "Este preajuste envía solicitudes al endpoint fijo de este plan. Para usar otro endpoint, añade un proveedor compatible con OpenAI."
++          },
++          "apiKeyField": {
++            "description": "Pega tu clave de API de OpenCode. Crea una en [opencode.ai/auth](https://opencode.ai/auth)."
++          },
++          "chatCompletionsNote": "La fase 1 admite modelos de OpenAI Chat Completions. Los modelos GPT que necesitan la API Responses y los modelos Claude que necesitan la API de Anthropic aún no están cubiertos."
++        },
+         "openRouter": {
+           "apiBaseField": {
+             "description": "Pega la URL del endpoint compatible con OpenRouter o usa la API de OpenRouter directamente.",
+diff --git a/web/src/i18n/messages/fr.json b/web/src/i18n/messages/fr.json
+index 8b5f996..7c72672 100644
+--- a/web/src/i18n/messages/fr.json
++++ b/web/src/i18n/messages/fr.json
+@@ -7003,6 +7003,15 @@
+           },
+           "description": "Connectez d'autres modèles cloud ou auto-hébergés via des points de terminaison compatibles OpenAI."
+         },
++        "openCode": {
++          "apiBaseField": {
++            "description": "Ce préréglage envoie les requêtes au point de terminaison fixe de cette offre. Pour utiliser un autre point de terminaison, ajoutez plutôt un fournisseur compatible OpenAI."
++          },
++          "apiKeyField": {
++            "description": "Collez votre clé API OpenCode. Créez-en une sur [opencode.ai/auth](https://opencode.ai/auth)."
++          },
++          "chatCompletionsNote": "La phase 1 prend en charge les modèles OpenAI Chat Completions. Les modèles GPT qui nécessitent l’API Responses et les modèles Claude qui nécessitent l’API Anthropic ne sont pas encore couverts."
++        },
+         "openRouter": {
+           "apiBaseField": {
+             "description": "Collez l'URL de votre point de terminaison compatible OpenRouter ou utilisez l'API OpenRouter directement.",
+diff --git a/web/src/i18n/messages/ja.json b/web/src/i18n/messages/ja.json
+index 16bdbd4..93e23fd 100644
+--- a/web/src/i18n/messages/ja.json
++++ b/web/src/i18n/messages/ja.json
+@@ -7003,6 +7003,15 @@
+           },
+           "description": "OpenAI 互換のエンドポイント経由で、他のクラウドモデルやセルフホストモデルを接続します。"
+         },
++        "openCode": {
++          "apiBaseField": {
++            "description": "このプリセットは、このプランの固定エンドポイントにリクエストを送信します。別のエンドポイントを使う場合は、代わりに OpenAI 互換プロバイダーを追加してください。"
++          },
++          "apiKeyField": {
++            "description": "OpenCode の API キーを貼り付けてください。キーは [opencode.ai/auth](https://opencode.ai/auth) で作成できます。"
++          },
++          "chatCompletionsNote": "フェーズ 1 では OpenAI Chat Completions モデルをサポートします。Responses API が必要な GPT モデルと Anthropic API が必要な Claude モデルはまだ対象外です。"
++        },
+         "openRouter": {
+           "apiBaseField": {
+             "description": "OpenRouter 互換のエンドポイント URL を貼り付けるか、OpenRouter API を直接使用してください。",
+diff --git a/web/src/i18n/messages/ko.json b/web/src/i18n/messages/ko.json
+index 035c4a8..d157c04 100644
+--- a/web/src/i18n/messages/ko.json
++++ b/web/src/i18n/messages/ko.json
+@@ -7003,6 +7003,15 @@
+           },
+           "description": "OpenAI 호환 엔드포인트를 통해 다른 클라우드 모델이나 자체 호스팅 모델을 연결합니다."
+         },
++        "openCode": {
++          "apiBaseField": {
++            "description": "이 프리셋은 이 플랜의 고정 엔드포인트로 요청을 보냅니다. 다른 엔드포인트를 사용하려면 OpenAI 호환 공급자를 추가하세요."
++          },
++          "apiKeyField": {
++            "description": "OpenCode API 키를 붙여넣으세요. 키는 [opencode.ai/auth](https://opencode.ai/auth)에서 만들 수 있습니다."
++          },
++          "chatCompletionsNote": "1단계에서는 OpenAI Chat Completions 모델을 지원합니다. Responses API가 필요한 GPT 모델과 Anthropic API가 필요한 Claude 모델은 아직 지원하지 않습니다."
++        },
+         "openRouter": {
+           "apiBaseField": {
+             "description": "OpenRouter 호환 엔드포인트 URL을 붙여넣거나 OpenRouter API를 직접 사용하세요.",
+diff --git a/web/src/i18n/messages/pt.json b/web/src/i18n/messages/pt.json
+index e215456..41fcf18 100644
+--- a/web/src/i18n/messages/pt.json
++++ b/web/src/i18n/messages/pt.json
+@@ -7003,6 +7003,15 @@
+           },
+           "description": "Conecte outros modelos na nuvem ou auto-hospedados por endpoints compatíveis com OpenAI."
+         },
++        "openCode": {
++          "apiBaseField": {
++            "description": "Esta predefinição envia pedidos para o endpoint fixo deste plano. Para usar outro endpoint, adicione um fornecedor compatível com OpenAI."
++          },
++          "apiKeyField": {
++            "description": "Cole a sua chave de API OpenCode. Crie uma em [opencode.ai/auth](https://opencode.ai/auth)."
++          },
++          "chatCompletionsNote": "A fase 1 suporta modelos OpenAI Chat Completions. Os modelos GPT que precisam da API Responses e os modelos Claude que precisam da API Anthropic ainda não são abrangidos."
++        },
+         "openRouter": {
+           "apiBaseField": {
+             "description": "Cole a URL do seu endpoint compatível com OpenRouter ou use a API do OpenRouter diretamente.",
+diff --git a/web/src/i18n/messages/zh.json b/web/src/i18n/messages/zh.json
+index aa12a5e..9bb7fda 100644
+--- a/web/src/i18n/messages/zh.json
++++ b/web/src/i18n/messages/zh.json
+@@ -7003,6 +7003,15 @@
+           },
+           "description": "通过 OpenAI 兼容端点连接其他云端或自托管模型。"
+         },
++        "openCode": {
++          "apiBaseField": {
++            "description": "此预设将请求发送到该计划的固定端点。要使用其他端点，请改为添加 OpenAI 兼容提供商。"
++          },
++          "apiKeyField": {
++            "description": "粘贴您的 OpenCode API 密钥。请在 [opencode.ai/auth](https://opencode.ai/auth) 创建密钥。"
++          },
++          "chatCompletionsNote": "第一阶段支持 OpenAI Chat Completions 模型。需要 Responses API 的 GPT 模型和需要 Anthropic API 的 Claude 模型暂不支持。"
++        },
+         "openRouter": {
+           "apiBaseField": {
+             "description": "粘贴您的 OpenRouter 兼容端点 URL，或直接使用 OpenRouter API。",
+diff --git a/web/src/lib/languageModels/constants.test.ts b/web/src/lib/languageModels/constants.test.ts
+new file mode 100644
+index 0000000..7f375aa
+--- /dev/null
++++ b/web/src/lib/languageModels/constants.test.ts
+@@ -0,0 +1,26 @@
++import {
++  AGGREGATOR_PROVIDERS,
++  OPENCODE_PROVIDER_BASES,
++  PROVIDERS,
++} from "@/lib/languageModels/constants";
++import { LLMProviderName } from "@/lib/languageModels/types";
++import { SvgOpenCode } from "@opal/logos";
++
++test("opencode presets are gateway providers", () => {
++  expect(PROVIDERS[LLMProviderName.OPENCODE_GO]?.icon).toBe(SvgOpenCode);
++  expect(PROVIDERS[LLMProviderName.OPENCODE_ZEN]?.icon).toBe(SvgOpenCode);
++  expect(PROVIDERS[LLMProviderName.OPENCODE_GO]?.productName).toBe(
++    "OpenCode Go"
++  );
++  expect(PROVIDERS[LLMProviderName.OPENCODE_ZEN]?.productName).toBe(
++    "OpenCode Zen"
++  );
++  expect(AGGREGATOR_PROVIDERS.has(LLMProviderName.OPENCODE_GO)).toBe(true);
++  expect(AGGREGATOR_PROVIDERS.has(LLMProviderName.OPENCODE_ZEN)).toBe(true);
++  expect(OPENCODE_PROVIDER_BASES.go).toBe(
++    "https://opencode.ai/inference/go/openai/v1"
++  );
++  expect(OPENCODE_PROVIDER_BASES.zen).toBe(
++    "https://opencode.ai/inference/openai/v1"
++  );
++});
+diff --git a/web/src/lib/languageModels/constants.ts b/web/src/lib/languageModels/constants.ts
+index 29814ab..70d8bde 100644
+--- a/web/src/lib/languageModels/constants.ts
++++ b/web/src/lib/languageModels/constants.ts
+@@ -17,6 +17,7 @@ import {
+   SvgQwen,
+   SvgGoogle,
+   SvgNebius,
++  SvgOpenCode,
+   SvgPortkey,
+   SvgTypeSafe,
+   SvgVercel,
+@@ -41,8 +42,14 @@ import OpenAICompatibleModal from "@/sections/modals/languageModels/OpenAICompat
+ import NebiusTokenfactoryModal from "@/sections/modals/languageModels/NebiusTokenfactoryModal";
+ import PortkeyModal from "@/sections/modals/languageModels/PortkeyModal";
+ import VercelAIGatewayModal from "@/sections/modals/languageModels/VercelAIGatewayModal";
++import {
++  OpenCodeGoModal,
++  OpenCodeZenModal,
++} from "@/sections/modals/languageModels/OpenCodeModal";
+ import type { ProviderEntry } from "@/lib/languageModels/types";
+ 
++export { OPENCODE_PROVIDER_BASES } from "@/lib/languageModels/opencode";
++
+ // ─── Text (LLM) providers ────────────────────────────────────────────────────
+ 
+ export const PROVIDERS: Record<string, ProviderEntry> = {
+@@ -133,6 +140,18 @@ export const PROVIDERS: Record<string, ProviderEntry> = {
+     copyKey: "openAICompatible",
+     Modal: OpenAICompatibleModal,
+   },
++  [LLMProviderName.OPENCODE_GO]: {
++    icon: SvgOpenCode,
++    productName: "OpenCode Go",
++    companyName: "OpenCode",
++    Modal: OpenCodeGoModal,
++  },
++  [LLMProviderName.OPENCODE_ZEN]: {
++    icon: SvgOpenCode,
++    productName: "OpenCode Zen",
++    companyName: "OpenCode",
++    Modal: OpenCodeZenModal,
++  },
+   [LLMProviderName.NEBIUS_TOKENFACTORY]: {
+     icon: SvgNebius,
+     productName: "Nebius TokenFactory",
+@@ -189,6 +208,8 @@ export const AGGREGATOR_PROVIDERS = new Set([
+   LLMProviderName.LITELLM_PROXY,
+   LLMProviderName.BIFROST,
+   LLMProviderName.OPENAI_COMPATIBLE,
++  LLMProviderName.OPENCODE_GO,
++  LLMProviderName.OPENCODE_ZEN,
+   LLMProviderName.NEBIUS_TOKENFACTORY,
+   LLMProviderName.PORTKEY,
+   LLMProviderName.VERCEL_AI_GATEWAY,
+@@ -210,6 +231,8 @@ export const MODEL_ICON_MAP: Record<string, IconFunctionComponent> = {
+   [LLMProviderName.LITELLM_PROXY]: SvgLiteLLM,
+   [LLMProviderName.BIFROST]: SvgBifrost,
+   [LLMProviderName.OPENAI_COMPATIBLE]: SvgPlug,
++  [LLMProviderName.OPENCODE_GO]: SvgOpenCode,
++  [LLMProviderName.OPENCODE_ZEN]: SvgOpenCode,
+   [LLMProviderName.NEBIUS_TOKENFACTORY]: SvgNebius,
+   [LLMProviderName.PORTKEY]: SvgPortkey,
+   [LLMProviderName.VERCEL_AI_GATEWAY]: SvgVercel,
+diff --git a/web/src/lib/languageModels/opencode.ts b/web/src/lib/languageModels/opencode.ts
+new file mode 100644
+index 0000000..bfa77d7
+--- /dev/null
++++ b/web/src/lib/languageModels/opencode.ts
+@@ -0,0 +1,5 @@
++/** Fixed OpenCode plan endpoints. The server ignores any other base URL. */
++export const OPENCODE_PROVIDER_BASES = {
++  go: "https://opencode.ai/inference/go/openai/v1",
++  zen: "https://opencode.ai/inference/openai/v1",
++} as const;
+diff --git a/web/src/lib/languageModels/svc.test.ts b/web/src/lib/languageModels/svc.test.ts
+index 7289772..235a85f 100644
+--- a/web/src/lib/languageModels/svc.test.ts
++++ b/web/src/lib/languageModels/svc.test.ts
+@@ -1,9 +1,12 @@
+ import {
+   deleteDefaultChatNamingModel,
++  fetchModels,
++  fetchOpenCodeModels,
+   setDefaultChatNamingModel,
+   deleteDefaultSearchSelectionModel,
+   setDefaultSearchSelectionModel,
+ } from "@/lib/languageModels/svc";
++import { LLMProviderName } from "@/lib/languageModels/types";
+ 
+ describe("chat naming model default", () => {
+   afterEach(() => {
+@@ -58,6 +61,60 @@ describe("chat naming model default", () => {
+   });
+ });
+ 
++describe("OpenCode model fetch", () => {
++  afterEach(() => jest.restoreAllMocks());
++
++  it("posts the plan to the OpenCode endpoint", async () => {
++    const fetchSpy = jest.spyOn(global, "fetch").mockResolvedValue(
++      new Response(
++        JSON.stringify([
++          {
++            name: "deepseek-v4.1-flash",
++            display_name: "DeepSeek V4.1 Flash",
++            max_input_tokens: 128000,
++            supports_image_input: false,
++            supports_reasoning: false,
++          },
++        ]),
++        { status: 200 }
++      )
++    );
++
++    const result = await fetchOpenCodeModels({
++      plan: "go",
++      api_key: "secret",
++    });
++
++    expect(fetchSpy).toHaveBeenCalledWith(
++      "/api/admin/llm/opencode/available-models",
++      expect.objectContaining({
++        method: "POST",
++        body: expect.stringContaining('"plan":"go"'),
++      })
++    );
++    expect(result.models[0]?.name).toBe("deepseek-v4.1-flash");
++  });
++
++  it.each([
++    [LLMProviderName.OPENCODE_GO, "go"],
++    [LLMProviderName.OPENCODE_ZEN, "zen"],
++  ])("dispatches %s to its fixed plan", async (providerName, plan) => {
++    const fetchSpy = jest
++      .spyOn(global, "fetch")
++      .mockResolvedValue(new Response(JSON.stringify([]), { status: 200 }));
++
++    await fetchModels(providerName, { api_key: "secret" });
++
++    expect(fetchSpy).toHaveBeenCalledWith(
++      "/api/admin/llm/opencode/available-models",
++      expect.objectContaining({
++        method: "POST",
++        body: expect.stringContaining(`"plan":"${plan}"`),
++      })
++    );
++  });
++});
++
+ describe("Search selection model default", () => {
+   afterEach(() => jest.restoreAllMocks());
+ 
+diff --git a/web/src/lib/languageModels/svc.ts b/web/src/lib/languageModels/svc.ts
+index 7b02111..43a8072 100644
+--- a/web/src/lib/languageModels/svc.ts
++++ b/web/src/lib/languageModels/svc.ts
+@@ -30,6 +30,7 @@ import {
+   type LiteLLMProxyFetchParams,
+   type BifrostFetchParams,
+   type OpenAICompatibleFetchParams,
++  type OpenCodeFetchParams,
+   type OpenAICompatibleModelResponse,
+   type NebiusTokenfactoryFetchParams,
+   type NebiusTokenfactoryModelResponse,
+@@ -624,6 +625,54 @@ export const fetchOpenAICompatibleModels = async (
+   }
+ };
+ 
++/** Fetches models for one OpenCode plan from its fixed, server-side base URL. */
++export const fetchOpenCodeModels = async (
++  params: OpenCodeFetchParams
++): Promise<{ models: ModelConfiguration[]; error?: string }> => {
++  try {
++    const response = await fetch("/api/admin/llm/opencode/available-models", {
++      method: "POST",
++      headers: {
++        "Content-Type": "application/json",
++      },
++      body: JSON.stringify({
++        plan: params.plan,
++        api_key: params.api_key,
++        provider_id: params.provider_id,
++      }),
++      signal: params.signal,
++    });
++
++    if (!response.ok) {
++      let errorMessage = "Failed to fetch models";
++      try {
++        const errorData: ErrorResponseBody = await response.json();
++        errorMessage = errorData.detail || errorData.message || errorMessage;
++      } catch {
++        // ignore JSON parsing errors
++      }
++      return { models: [], error: errorMessage };
++    }
++
++    const data: OpenAICompatibleModelResponse[] = await response.json();
++    const models: ModelConfiguration[] = data.map((modelData) => ({
++      name: modelData.name,
++      display_name: modelData.display_name,
++      is_visible: true,
++      max_input_tokens: modelData.max_input_tokens,
++      supports_image_input: modelData.supports_image_input,
++      supports_reasoning: modelData.supports_reasoning,
++      effectiveDisplayName: modelData.display_name || modelData.name,
++    }));
++
++    return { models };
++  } catch (error) {
++    const errorMessage =
++      error instanceof Error ? error.message : "Unknown error";
++    return { models: [], error: errorMessage };
++  }
++};
++
+ /**
+  * Fetches LiteLLM Proxy models directly without any form state dependencies.
+  * Uses snake_case params to match API structure.
+@@ -747,6 +796,20 @@ export const fetchModels = async (
+         provider_id: formValues.id,
+         signal,
+       });
++    case LLMProviderName.OPENCODE_GO:
++      return fetchOpenCodeModels({
++        plan: "go",
++        api_key: formValues.api_key,
++        provider_id: formValues.id,
++        signal,
++      });
++    case LLMProviderName.OPENCODE_ZEN:
++      return fetchOpenCodeModels({
++        plan: "zen",
++        api_key: formValues.api_key,
++        provider_id: formValues.id,
++        signal,
++      });
+     case LLMProviderName.OPENAI_COMPATIBLE:
+       return fetchOpenAICompatibleModels({
+         api_base: formValues.api_base,
+diff --git a/web/src/lib/languageModels/types.ts b/web/src/lib/languageModels/types.ts
+index 11685d4..61ee419 100644
+--- a/web/src/lib/languageModels/types.ts
++++ b/web/src/lib/languageModels/types.ts
+@@ -82,6 +82,8 @@ export enum LLMProviderName {
+   LITELLM_PROXY = "litellm_proxy",
+   BIFROST = "bifrost",
+   OPENAI_COMPATIBLE = "openai_compatible",
++  OPENCODE_GO = "opencode_go",
++  OPENCODE_ZEN = "opencode_zen",
+   NEBIUS_TOKENFACTORY = "nebius_tokenfactory",
+   PORTKEY = "portkey",
+   VERCEL_AI_GATEWAY = "vercel_ai_gateway",
+@@ -301,6 +303,15 @@ export interface OpenAICompatibleModelResponse {
+   supports_reasoning: boolean;
+ }
+ 
++export type OpenCodePlan = "go" | "zen";
++
++export interface OpenCodeFetchParams {
++  plan: OpenCodePlan;
++  api_key?: string;
++  provider_id?: number;
++  signal?: AbortSignal;
++}
++
+ export interface NebiusTokenfactoryFetchParams {
+   api_base?: string;
+   api_key?: string;
+diff --git a/web/src/sections/modals/languageModels/OpenCodeModal.tsx b/web/src/sections/modals/languageModels/OpenCodeModal.tsx
+new file mode 100644
+index 0000000..3e53631
+--- /dev/null
++++ b/web/src/sections/modals/languageModels/OpenCodeModal.tsx
+@@ -0,0 +1,199 @@
++"use client";
++
++import { useTranslations } from "next-intl";
++import { useSWRConfig } from "swr";
++import { useFormikContext } from "formik";
++import { InputDivider, toast } from "@opal/layouts";
++import { markdown } from "@opal/utils";
++import {
++  LLMProviderFormProps,
++  LLMProviderName,
++  LLMProviderView,
++} from "@/lib/languageModels/types";
++import { fetchOpenCodeModels } from "@/lib/languageModels/svc";
++import {
++  useInitialValues,
++  buildValidationSchema,
++  BaseLLMFormValues,
++  withFetchedModels,
++} from "@/sections/modals/languageModels/utils";
++import { submitProvider } from "@/sections/modals/languageModels/svc";
++import { LLMProviderConfiguredSource } from "@/lib/analytics/utils";
++import {
++  APIKeyField,
++  APIBaseField,
++  ModelSelectionField,
++  DisplayNameField,
++  ModelAccessField,
++  ModalWrapper,
++} from "@/sections/modals/languageModels/shared";
++import { refreshLlmProviderCaches } from "@/lib/languageModels/cache";
++import { OPENCODE_PROVIDER_BASES } from "@/lib/languageModels/opencode";
++import type { OpenCodePlan } from "@/lib/languageModels/types";
++
++interface OpenCodeModalInternalsProps {
++  plan: OpenCodePlan;
++  existingLlmProvider: LLMProviderView | undefined;
++  isOnboarding: boolean;
++}
++
++const PLAN_CONFIG = {
++  go: {
++    providerName: LLMProviderName.OPENCODE_GO,
++    productName: "OpenCode Go",
++    apiBase: OPENCODE_PROVIDER_BASES.go,
++  },
++  zen: {
++    providerName: LLMProviderName.OPENCODE_ZEN,
++    productName: "OpenCode Zen",
++    apiBase: OPENCODE_PROVIDER_BASES.zen,
++  },
++} as const;
++
++function OpenCodeModalInternals({
++  plan,
++  existingLlmProvider,
++  isOnboarding,
++}: OpenCodeModalInternalsProps) {
++  const t = useTranslations("admin.languageModels.modals");
++  const formikProps = useFormikContext<BaseLLMFormValues>();
++  const config = PLAN_CONFIG[plan];
++
++  // The endpoint requires a key, so fetch only after the admin enters one.
++  const isFetchDisabled = !formikProps.values.api_key;
++
++  const handleFetchModels = async () => {
++    const { models: fetched, error } = await fetchOpenCodeModels({
++      plan,
++      api_key: formikProps.values.api_key,
++      provider_id: existingLlmProvider?.id ?? undefined,
++    });
++    if (error) {
++      throw new Error(error);
++    }
++    formikProps.setValues(withFetchedModels(fetched));
++  };
++
++  return (
++    <>
++      <APIBaseField
++        readOnly
++        subDescription={t("openCode.apiBaseField.description")}
++        placeholder={config.apiBase}
++      />
++
++      <APIKeyField
++        providerName={config.productName}
++        subDescription={markdown(t("openCode.apiKeyField.description"))}
++      />
++
++      {!isOnboarding && (
++        <>
++          <InputDivider />
++          <DisplayNameField />
++        </>
++      )}
++
++      <InputDivider />
++      <ModelSelectionField
++        shouldShowAutoUpdateToggle={false}
++        onRefetch={isFetchDisabled ? undefined : handleFetchModels}
++      />
++
++      {!isOnboarding && (
++        <>
++          <InputDivider />
++          <ModelAccessField />
++        </>
++      )}
++    </>
++  );
++}
++
++interface OpenCodeModalProps extends LLMProviderFormProps {
++  plan: OpenCodePlan;
++}
++
++function OpenCodeModal({
++  plan,
++  variant = "llm-configuration",
++  existingLlmProvider,
++  shouldMarkAsDefault,
++  onOpenChange,
++  onSuccess,
++  analyticsSource,
++}: OpenCodeModalProps) {
++  const t = useTranslations("admin.languageModels.modals");
++  const isOnboarding = variant === "onboarding";
++  const { mutate } = useSWRConfig();
++  const config = PLAN_CONFIG[plan];
++
++  const onClose = () => onOpenChange?.(false);
++
++  const initialValues: BaseLLMFormValues = {
++    ...useInitialValues(isOnboarding, config.providerName, existingLlmProvider),
++    // The preset owns the endpoint. Saving an older provider moves it to the
++    // current base without asking the admin to retype a read-only field.
++    api_base: config.apiBase,
++  };
++
++  const validationSchema = buildValidationSchema(t, isOnboarding, {
++    apiKey: true,
++    apiBase: true,
++  });
++
++  return (
++    <ModalWrapper
++      providerName={config.providerName}
++      llmProvider={existingLlmProvider}
++      onClose={onClose}
++      initialValues={initialValues}
++      validationSchema={validationSchema}
++      description={t("openCode.chatCompletionsNote")}
++      onSubmit={async (values, { setSubmitting, setStatus }) => {
++        await submitProvider({
++          t,
++          analyticsSource:
++            analyticsSource ??
++            (isOnboarding
++              ? LLMProviderConfiguredSource.CHAT_ONBOARDING
++              : LLMProviderConfiguredSource.ADMIN_PAGE),
++          providerName: config.providerName,
++          values,
++          initialValues,
++          existingLlmProvider,
++          shouldMarkAsDefault,
++          setStatus,
++          setSubmitting,
++          onClose,
++          onSuccess: async () => {
++            if (onSuccess) {
++              await onSuccess();
++            } else {
++              await refreshLlmProviderCaches(mutate);
++              toast.success(
++                existingLlmProvider
++                  ? t("toasts.providerUpdated")
++                  : t("toasts.providerEnabled")
++              );
++            }
++          },
++        });
++      }}
++    >
++      <OpenCodeModalInternals
++        plan={plan}
++        existingLlmProvider={existingLlmProvider}
++        isOnboarding={isOnboarding}
++      />
++    </ModalWrapper>
++  );
++}
++
++export function OpenCodeGoModal(props: LLMProviderFormProps) {
++  return <OpenCodeModal plan="go" {...props} />;
++}
++
++export function OpenCodeZenModal(props: LLMProviderFormProps) {
++  return <OpenCodeModal plan="zen" {...props} />;
++}
+diff --git a/web/src/sections/modals/languageModels/shared.tsx b/web/src/sections/modals/languageModels/shared.tsx
+index 8af2541..0595d6b 100644
+--- a/web/src/sections/modals/languageModels/shared.tsx
++++ b/web/src/sections/modals/languageModels/shared.tsx
+@@ -177,12 +177,15 @@ export interface APIBaseFieldProps {
+   placeholder?: string;
+   /** Rendered inside the input on the right (e.g. a restore-default control). */
+   rightChildren?: React.ReactNode;
++  /** Shows the base URL without letting the admin change it. */
++  readOnly?: boolean;
+ }
+ export function APIBaseField({
+   optional = false,
+   subDescription,
+   placeholder,
+   rightChildren,
++  readOnly = false,
+ }: APIBaseFieldProps) {
+   const t = useTranslations("admin.languageModels.modals");
+   const tPlaceholders = useTranslations("common.placeholders");
+@@ -198,6 +201,7 @@ export function APIBaseField({
+           name="api_base"
+           placeholder={placeholder ?? tPlaceholders("url")}
+           rightChildren={rightChildren}
++          variant={readOnly ? "readOnly" : undefined}
+         />
+       </InputVertical>
+     </InputPadder>
+diff --git a/web/src/views/admin/LanguageModelsPage.tsx b/web/src/views/admin/LanguageModelsPage.tsx
+index de4bba4..c79bd7a 100644
+--- a/web/src/views/admin/LanguageModelsPage.tsx
++++ b/web/src/views/admin/LanguageModelsPage.tsx
+@@ -490,6 +490,8 @@ export default function LanguageModelsPage() {
+           LLMProviderName.LITELLM_PROXY,
+           LLMProviderName.PORTKEY,
+           LLMProviderName.VERCEL_AI_GATEWAY,
++          LLMProviderName.OPENCODE_GO,
++          LLMProviderName.OPENCODE_ZEN,
+           LLMProviderName.NEBIUS_TOKENFACTORY,
+           LLMProviderName.BIFROST,
+         ],

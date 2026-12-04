@@ -1,0 +1,471 @@
+diff --git a/backend/onyx/chat/presentation.py b/backend/onyx/chat/presentation.py
+index 432d53c..a9c5f6a 100644
+--- a/backend/onyx/chat/presentation.py
++++ b/backend/onyx/chat/presentation.py
+@@ -427,6 +427,8 @@ class ResponsePresenter:
+         self.tools: dict[tuple[str, str, str], ToolRenderer] = {}
+         # By run ID, the documents of the run's steps so far.
+         self.run_documents: dict[str, RunDocuments] = {}
++        # The final answer's provider stop reason, e.g. "length".
++        self.answer_stop_reason: str | None = None
+ 
+     def replay(
+         self,
+@@ -485,6 +487,8 @@ class ResponsePresenter:
+         elif isinstance(event, MessageEndEvent):
+             renderer = self.renderers[event.run_id]
+             output = renderer.complete(event.message)
++            if event.parent_run_id is None and renderer.answer_started:
++                self.answer_stop_reason = event.message.stop_reason
+             calls = [
+                 call
+                 for call in event.message.tool_calls
+@@ -534,18 +538,28 @@ class ResponsePresenter:
+                 output.append(
+                     Packet(
+                         placement=Placement(turn_index=0),
+-                        obj=overall_stop(event.outcome, event.failure),
++                        obj=overall_stop(
++                            event.outcome,
++                            event.failure,
++                            self.answer_stop_reason,
++                        ),
+                     )
+                 )
+         for packet in output:
+             self.emitter.emit(packet)
+ 
+ 
+-def overall_stop(status: RunStatus, failure: RunFailure | None) -> OverallStop:
++def overall_stop(
++    status: RunStatus,
++    failure: RunFailure | None,
++    finish_reason: str | None = None,
++) -> OverallStop:
+     """How a top-level response ended: the one mapping for live, replay and Stop.
+     A suspended response waits for the user's approval decisions or answers."""
+     if status == RunStatus.SUSPENDED:
+         return OverallStop(stop_reason=AWAITING_USER)
++    if status != RunStatus.CANCELLED and finish_reason == "length":
++        return OverallStop(stop_reason="length")
+     if status != RunStatus.CANCELLED:
+         return OverallStop(stop_reason="finished")
+     if failure is not None and failure.kind == RunFailureKind.DEADLINE:
+@@ -718,10 +732,20 @@ def replay_response(
+             if not waits:
+                 packets.extend(renderer_of_call.complete(result))
+     if response.parent_run_id is None and open_calls is None:
++        answer_stop_reason = (
++            response.steps[response.answer_step_index].message.stop_reason
++            if response.answer_step_index is not None
++            and response.answer_step_index < len(response.steps)
++            else None
++        )
+         packets.append(
+             Packet(
+                 placement=Placement(turn_index=0),
+-                obj=overall_stop(response.status, response.failure),
++                obj=overall_stop(
++                    response.status,
++                    response.failure,
++                    answer_stop_reason,
++                ),
+             )
+         )
+     return packets
+diff --git a/backend/onyx/server/query_and_chat/session_loading.py b/backend/onyx/server/query_and_chat/session_loading.py
+index e46590d..b7a34e4 100644
+--- a/backend/onyx/server/query_and_chat/session_loading.py
++++ b/backend/onyx/server/query_and_chat/session_loading.py
+@@ -186,7 +186,7 @@ def create_custom_tool_packets(
+     response_type: str,
+     turn_index: int,
+     tab_index: int = 0,
+-    data: dict | list | str | int | float | bool | None = None,
++    data: dict | list | str | float | bool | None = None,
+     file_ids: list[str] | None = None,
+     error: CustomToolErrorInfo | None = None,
+     tool_args: dict[str, Any] | None = None,
+@@ -771,7 +771,7 @@ def translate_assistant_message_to_packets(
+                             )
+                         )
+ 
+-                except Exception as e:
++                except Exception as e:  # noqa: BLE001 - one bad call must not drop the replay
+                     logger.warning("Error processing tool call %s: %s", tool_call.id, e)
+                     continue
+ 
+@@ -859,9 +859,18 @@ def translate_assistant_message_to_packets(
+ 
+     # Determine stop reason - check if message indicates user cancelled
+     stop_reason: str | None = None
+-    if chat_message.message:
+-        if "generation was stopped" in chat_message.message.lower():
+-            stop_reason = "user_cancelled"
++    if (
++        chat_message.message
++        and "generation was stopped" in chat_message.message.lower()
++    ):
++        stop_reason = "user_cancelled"
++    if stop_reason is None:
++        answer_item = next(
++            (item for item in chat_message.response_items if item.is_answer),
++            None,
++        )
++        if answer_item is not None and answer_item.message.stop_reason == "length":
++            stop_reason = "length"
+ 
+     # Add overall stop packet at the end
+     packet_list.append(
+diff --git a/backend/tests/unit/onyx/chat/test_agent.py b/backend/tests/unit/onyx/chat/test_agent.py
+index ad75b33..d5860cf 100644
+--- a/backend/tests/unit/onyx/chat/test_agent.py
++++ b/backend/tests/unit/onyx/chat/test_agent.py
+@@ -1,5 +1,14 @@
+ """Exercise ChatFeature through model streaming, tools, and packet rendering."""
+ 
++
++def test_overall_stop_reports_output_length() -> None:
++    stop = overall_stop(RunStatus.COMPLETE, None, finish_reason="length")
++    assert stop.stop_reason == "length"
++
++    cancelled = overall_stop(RunStatus.CANCELLED, None, finish_reason="length")
++    assert cancelled.stop_reason == "user_cancelled"
++
++
+ import json
+ import queue
+ import threading
+@@ -40,6 +49,7 @@ from onyx.chat.models import (
+ )
+ from onyx.chat.presentation import (
+     ResponsePresenter,
++    overall_stop,
+     project_response,
+     replay_response,
+ )
+@@ -1478,7 +1488,7 @@ class _DocumentsTool(EchoTool):
+     def __init__(self, results: Mapping[str, list[SearchDoc]]) -> None:
+         self.results = results
+ 
+-    def _run(self, invocation: ToolInvocation, context: ToolContext) -> ToolResult:  # noqa: ARG002
++    def _run(self, invocation: ToolInvocation, context: ToolContext) -> ToolResult:
+         documents = self.results[str(invocation.arguments["value"])]
+         numbers = {"a": 1, "b": 2, "c": 3}
+         return ToolResult(
+diff --git a/web/src/app/app/services/streamingModels.ts b/web/src/app/app/services/streamingModels.ts
+index 139460d..d0df20e 100644
+--- a/web/src/app/app/services/streamingModels.ts
++++ b/web/src/app/app/services/streamingModels.ts
+@@ -139,6 +139,8 @@ export interface MessageEnd extends BaseObj {
+ export enum StopReason {
+   FINISHED = "finished",
+   USER_CANCELLED = "user_cancelled",
++  /** The provider reached its output-token limit. */
++  LENGTH = "length",
+   /** The turn reached its execution deadline. */
+   TIMED_OUT = "timed_out",
+   /** The stream ended while tool calls wait for the user: approval decisions
+diff --git a/web/src/i18n/messages/ar.json b/web/src/i18n/messages/ar.json
+index 3766661..575aacb 100644
+--- a/web/src/i18n/messages/ar.json
++++ b/web/src/i18n/messages/ar.json
+@@ -12208,6 +12208,11 @@
+         },
+         "timedOut": {
+           "text": "توقف الرد لأنه بلغ الحد الزمني."
++        },
++        "outputLimit": {
++          "text": "وصلت الإجابة إلى حد الإخراج.",
++          "continue": "متابعة",
++          "prompt": "أكمل من حيث توقفت. لا تكرر ما كتبته بالفعل."
+         }
+       },
+       "agentResults": {
+diff --git a/web/src/i18n/messages/de.json b/web/src/i18n/messages/de.json
+index db4fc84..2c8d82e 100644
+--- a/web/src/i18n/messages/de.json
++++ b/web/src/i18n/messages/de.json
+@@ -12208,6 +12208,11 @@
+         },
+         "timedOut": {
+           "text": "Die Antwort wurde gestoppt, weil sie ihr Zeitlimit erreicht hat."
++        },
++        "outputLimit": {
++          "text": "Die Antwort hat das Ausgabelimit erreicht.",
++          "continue": "Fortsetzen",
++          "prompt": "Fahre dort fort, wo du aufgehört hast. Wiederhole nicht, was du bereits geschrieben hast."
+         }
+       },
+       "agentResults": {
+diff --git a/web/src/i18n/messages/en.json b/web/src/i18n/messages/en.json
+index 303d0f7..a75358b 100644
+--- a/web/src/i18n/messages/en.json
++++ b/web/src/i18n/messages/en.json
+@@ -12208,6 +12208,11 @@
+         },
+         "timedOut": {
+           "text": "The response stopped because it reached its time limit."
++        },
++        "outputLimit": {
++          "text": "The answer reached the output limit.",
++          "continue": "Continue",
++          "prompt": "Continue from where you stopped. Do not repeat what you already wrote."
+         }
+       },
+       "agentResults": {
+diff --git a/web/src/i18n/messages/es.json b/web/src/i18n/messages/es.json
+index 5e826d6..c800e8b 100644
+--- a/web/src/i18n/messages/es.json
++++ b/web/src/i18n/messages/es.json
+@@ -12208,6 +12208,11 @@
+         },
+         "timedOut": {
+           "text": "La respuesta se detuvo porque alcanzó su límite de tiempo."
++        },
++        "outputLimit": {
++          "text": "La respuesta alcanzó el límite de salida.",
++          "continue": "Continuar",
++          "prompt": "Continúa desde donde lo dejaste. No repitas lo que ya escribiste."
+         }
+       },
+       "agentResults": {
+diff --git a/web/src/i18n/messages/fr.json b/web/src/i18n/messages/fr.json
+index 7cfa3a4..8b5f996 100644
+--- a/web/src/i18n/messages/fr.json
++++ b/web/src/i18n/messages/fr.json
+@@ -12208,6 +12208,11 @@
+         },
+         "timedOut": {
+           "text": "La réponse s'est arrêtée, car elle a atteint sa limite de temps."
++        },
++        "outputLimit": {
++          "text": "La réponse a atteint la limite de sortie.",
++          "continue": "Continuer",
++          "prompt": "Continue là où tu t'es arrêté. Ne répète pas ce que tu as déjà écrit."
+         }
+       },
+       "agentResults": {
+diff --git a/web/src/i18n/messages/ja.json b/web/src/i18n/messages/ja.json
+index 7d6cc6c..16bdbd4 100644
+--- a/web/src/i18n/messages/ja.json
++++ b/web/src/i18n/messages/ja.json
+@@ -12208,6 +12208,11 @@
+         },
+         "timedOut": {
+           "text": "応答は制限時間に達したため停止しました。"
++        },
++        "outputLimit": {
++          "text": "回答が出力上限に達しました。",
++          "continue": "続ける",
++          "prompt": "止めたところから続けてください。すでに書いた内容を繰り返さないでください。"
+         }
+       },
+       "agentResults": {
+diff --git a/web/src/i18n/messages/ko.json b/web/src/i18n/messages/ko.json
+index 83237b7..035c4a8 100644
+--- a/web/src/i18n/messages/ko.json
++++ b/web/src/i18n/messages/ko.json
+@@ -12208,6 +12208,11 @@
+         },
+         "timedOut": {
+           "text": "응답이 시간 제한에 도달하여 중지되었습니다."
++        },
++        "outputLimit": {
++          "text": "응답이 출력 한도에 도달했습니다.",
++          "continue": "계속",
++          "prompt": "멈춘 곳에서 계속하세요. 이미 작성한 내용을 반복하지 마세요."
+         }
+       },
+       "agentResults": {
+diff --git a/web/src/i18n/messages/pt.json b/web/src/i18n/messages/pt.json
+index bce50ab..e215456 100644
+--- a/web/src/i18n/messages/pt.json
++++ b/web/src/i18n/messages/pt.json
+@@ -12208,6 +12208,11 @@
+         },
+         "timedOut": {
+           "text": "A resposta parou porque atingiu o limite de tempo."
++        },
++        "outputLimit": {
++          "text": "A resposta atingiu o limite de saída.",
++          "continue": "Continuar",
++          "prompt": "Continue de onde parou. Não repita o que já escreveu."
+         }
+       },
+       "agentResults": {
+diff --git a/web/src/i18n/messages/zh.json b/web/src/i18n/messages/zh.json
+index 344d072..aa12a5e 100644
+--- a/web/src/i18n/messages/zh.json
++++ b/web/src/i18n/messages/zh.json
+@@ -12208,6 +12208,11 @@
+         },
+         "timedOut": {
+           "text": "回复已达到时间限制，因此已停止。"
++        },
++        "outputLimit": {
++          "text": "回答已达到输出上限。",
++          "continue": "继续",
++          "prompt": "从停止的地方继续。不要重复你已经写过的内容。"
+         }
+       },
+       "agentResults": {
+diff --git a/web/src/lib/timeline/chat/message/messageComponents/AgentMessage.test.tsx b/web/src/lib/timeline/chat/message/messageComponents/AgentMessage.test.tsx
+index eca5ec1..f979129 100644
+--- a/web/src/lib/timeline/chat/message/messageComponents/AgentMessage.test.tsx
++++ b/web/src/lib/timeline/chat/message/messageComponents/AgentMessage.test.tsx
+@@ -523,6 +523,39 @@ test("a timed out answer explains its deadline without claiming the user stopped
+   ).not.toBeInTheDocument();
+ });
+ 
++test("a truncated answer offers a continuation", async () => {
++  seedSessionAwaitingAnswer();
++  const onContinue = jest.fn();
++  const packets: Packet[] = [
++    ...answerPackets.slice(0, -1),
++    {
++      placement,
++      obj: {
++        type: PacketType.STOP,
++        stop_reason: "length" as StopReason,
++      },
++    },
++  ];
++  render(
++    <AgentMessage
++      rawPackets={packets}
++      chatState={chatState}
++      nodeId={NEW_ANSWER_NODE_ID}
++      llmManager={null}
++      hideFooter
++      disableTTS
++      onContinue={onContinue}
++    />
++  );
++  expect(
++    await screen.findByText("The answer reached the output limit.")
++  ).toBeInTheDocument();
++  await act(async () => {
++    screen.getByRole("button", { name: "Continue" }).click();
++  });
++  expect(onContinue).toHaveBeenCalledTimes(1);
++});
++
+ test("code mode reads as the tool calls it makes", async () => {
+   seedSessionAwaitingAnswer();
+   const cell = { turn_index: 0, tab_index: 0 };
+diff --git a/web/src/lib/timeline/chat/message/messageComponents/AgentMessage.tsx b/web/src/lib/timeline/chat/message/messageComponents/AgentMessage.tsx
+index 88546ba..9b259b7 100644
+--- a/web/src/lib/timeline/chat/message/messageComponents/AgentMessage.tsx
++++ b/web/src/lib/timeline/chat/message/messageComponents/AgentMessage.tsx
+@@ -47,7 +47,7 @@ import { usePacedTurnGroups } from "@/lib/timeline/chat/hooks/usePacedTurnGroups
+ import MessageToolbar from "@/lib/timeline/chat/message/messageComponents/MessageToolbar";
+ import { LlmDescriptor, LlmManager } from "@/lib/hooks";
+ import { Message } from "@/app/app/types";
+-import { Text } from "@opal/components";
++import { Button, Text } from "@opal/components";
+ import { AgentTimeline } from "@/lib/timeline/chat/AgentTimeline";
+ import { responseCursorItem } from "@/lib/timeline/components/ResponseCursor";
+ import {
+@@ -89,6 +89,8 @@ export interface AgentMessageProps {
+   hideFooter?: boolean;
+   /** Disable autoplay for non-primary or failed responses. */
+   disableTTS?: boolean;
++  /** Continue a response that reached the output limit. */
++  onContinue?: () => void;
+ }
+ 
+ interface ResponseSection {
+@@ -135,7 +137,8 @@ function arePropsEqual(
+     prev.processingDurationSeconds === next.processingDurationSeconds &&
+     prev.timeSent === next.timeSent &&
+     prev.hideFooter === next.hideFooter &&
+-    prev.disableTTS === next.disableTTS
++    prev.disableTTS === next.disableTTS &&
++    prev.onContinue === next.onContinue
+     // Skip: chatState.regenerate, chatState.setPresentingDocument,
+     //       most of llmManager, onMessageSelection (function/object props)
+   );
+@@ -158,6 +161,7 @@ const AgentMessage = React.memo(function AgentMessage({
+   timeSent,
+   hideFooter,
+   disableTTS,
++  onContinue,
+ }: AgentMessageProps) {
+   // Returning to a mounted session restores its retained output immediately.
+   const mountedPrefix = useRef({ nodeId, count: rawPackets.length });
+@@ -553,6 +557,35 @@ const AgentMessage = React.memo(function AgentMessage({
+         ),
+       });
+     }
++    if (stopPacketSeen && stopReason === StopReason.LENGTH) {
++      lines.push({
++        kind: "text",
++        key: "output-limit",
++        node: (
++          <Section
++            flexDirection="row"
++            justifyContent="start"
++            alignItems="center"
++            height="fit"
++            gap={2}
++            wrap
++          >
++            <Text as="p" font="secondary-body" color="text-04">
++              {t("agentMessage.outputLimit.text")}
++            </Text>
++            {onContinue && (
++              <Button
++                prominence="secondary"
++                size="sm"
++                onClick={onContinue}
++              >
++                {t("agentMessage.outputLimit.continue")}
++              </Button>
++            )}
++          </Section>
++        ),
++      });
++    }
+     return lines;
+   };
+ 
+diff --git a/web/src/sections/chat/ChatUI.tsx b/web/src/sections/chat/ChatUI.tsx
+index 7de4129..efd7016 100644
+--- a/web/src/sections/chat/ChatUI.tsx
++++ b/web/src/sections/chat/ChatUI.tsx
+@@ -38,6 +38,7 @@ import ToolApprovalsRegion from "@/sections/chat/ToolApprovalsRegion";
+ import ToolQuestionsRegion from "@/sections/chat/ToolQuestionsRegion";
+ import { cn } from "@opal/utils";
+ import { Section } from "@opal/layouts";
++import { useTranslations } from "next-intl";
+ import { CHAT_COLUMN_WIDTH } from "@/lib/chat/layout";
+ import { messageRowId } from "@/lib/chat/rowIds";
+ import { getChatScrollMemory } from "@/lib/chatScroll/scrollMemory";
+@@ -112,6 +113,7 @@ const ChatUI = React.memo(
+     wideChat,
+     onEditMessage,
+   }: ChatUIProps) => {
++    const t = useTranslations("chat.messages");
+     // Get messages and error state from store
+     const messages = useCurrentMessageHistory();
+     const messageTree = useCurrentMessageTree();
+@@ -401,6 +403,18 @@ const ChatUI = React.memo(
+                 timeSent={message.timeSent}
+                 hideFooter={message.type === "error"}
+                 disableTTS={message.type === "error"}
++                onContinue={
++                  i === messages.length - 1 && chatState === "input"
++                    ? () => {
++                        void onSubmit({
++                          message: t("agentMessage.outputLimit.prompt"),
++                          mentions: [],
++                          currentMessageFiles: [],
++                          deepResearch: false,
++                        });
++                      }
++                    : undefined
++                }
+               />
+             )}
+             {message.type === "error" && (

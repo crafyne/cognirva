@@ -1,0 +1,180 @@
+diff --git a/web/lib/opal/src/components/popover/components.tsx b/web/lib/opal/src/components/popover/components.tsx
+index 7c9d510..acfafd9 100644
+--- a/web/lib/opal/src/components/popover/components.tsx
++++ b/web/lib/opal/src/components/popover/components.tsx
+@@ -138,7 +138,9 @@ function PopoverContent({
+         sideOffset={sideOffset}
+         collisionPadding={collisionPadding}
+         className={cn(
+-          "bg-background-neutral-00 z-popover rounded-12 border shadow-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
++          // A popover floats above the composer. The larger, softer shadow
++          // keeps its edge from reading as a dark band on the dark theme.
++          "bg-background-neutral-00 z-popover rounded-12 border shadow-xl data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2",
+           "flex flex-col",
+           "max-h-(--radix-popover-content-available-height)",
+           "max-w-(--radix-popover-content-available-width)",
+diff --git a/web/src/app/globals.css b/web/src/app/globals.css
+index 9959718..1c68061 100644
+--- a/web/src/app/globals.css
++++ b/web/src/app/globals.css
+@@ -417,11 +417,22 @@
+   backdrop-filter: blur(20px) saturate(115%);
+ }
+ 
++/* The composer is the one floating surface above the chat. A wide, diffuse
++   shadow lifts it without drawing a ring around its edge. */
++.cognirva-composer {
++  box-shadow:
++    0 8px 30px -12px rgba(0, 0, 0, 0.18),
++    0 1px 2px rgba(0, 0, 0, 0.06);
++}
++
+ .dark .cognirva-composer {
+   background: color-mix(in srgb, var(--background-tint-00) 82%, transparent);
+   border: 1px solid var(--border-01);
+   -webkit-backdrop-filter: blur(24px) saturate(115%);
+   backdrop-filter: blur(24px) saturate(115%);
++  box-shadow:
++    0 8px 30px -12px rgba(0, 0, 0, 0.55),
++    0 1px 2px rgba(0, 0, 0, 0.2);
+ }
+ 
+ .dark .opal-root-layout__panel aside {
+diff --git a/web/src/layouts/chromes/AppChrome.tsx b/web/src/layouts/chromes/AppChrome.tsx
+index 0c259fd..45b03f9 100644
+--- a/web/src/layouts/chromes/AppChrome.tsx
++++ b/web/src/layouts/chromes/AppChrome.tsx
+@@ -392,12 +392,9 @@ function Footer() {
+           // # Note (from @raunakab):
+           //
+           // The conditional rendering of vertical padding based on the current page is intentional.
+-          // The `AppInputBar` has `shadow-box-01` applied, which extends ~14px below it.
+-          // Because the content area in `AppChrome` uses `overflow-auto`, the shadow would be
+-          // clipped at the container boundary — causing a visible rendering artefact.
+-          //
+-          // To fix this, `AppPage.tsx` uses animated spacer divs around `AppInputBar` to
+-          // give the shadow breathing room. However, that extra space adds visible gap
++          // The `AppInputBar` has a diffuse shadow, so the scroll content needs
++          // breathing room below it. `AppPage.tsx` uses animated spacer divs around
++          // `AppInputBar` to give it that room. However, that extra space adds visible gap
+           // between the input and the Footer. To compensate, we remove the Footer's top
+           // padding when `appPosition.isChat()`.
+           //
+diff --git a/web/src/lib/chatScroll/components/ChatScrollContainer.tsx b/web/src/lib/chatScroll/components/ChatScrollContainer.tsx
+index eac5f01..6f747c0 100644
+--- a/web/src/lib/chatScroll/components/ChatScrollContainer.tsx
++++ b/web/src/lib/chatScroll/components/ChatScrollContainer.tsx
+@@ -30,9 +30,10 @@ const TURN_TOP_OFFSET_PX = 16;
+  */
+ type ScrollMode = "following" | "reading" | "gliding";
+ 
+-// Fade configuration
++// Fade configuration. The bottom fade starts above the composer so messages
++// disappear before they reach the floating form.
+ const TOP_FADE_HEIGHT = "1rem";
+-const BOTTOM_FADE_HEIGHT = "1rem";
++const BOTTOM_FADE_HEIGHT = "5rem";
+ 
+ export interface ScrollState {
+   isAtBottom: boolean;
+@@ -158,10 +159,10 @@ function footerHeight(contentWrapper: HTMLElement | null): number {
+ 
+ // Build a CSS mask that fades content opacity at top/bottom edges
+ function buildContentMask(): string {
+-  // Mask uses black = visible, transparent = hidden
+-  // Top: fades from transparent to visible over 1rem
+-  // Bottom: fades from visible to transparent over 1rem
+-  return `linear-gradient(to bottom, transparent 0%, transparent 0rem, black ${TOP_FADE_HEIGHT}, black calc(100% - ${BOTTOM_FADE_HEIGHT}), transparent 100%)`;
++  // Mask uses black = visible, transparent = hidden.
++  // Top: fades in over 1rem. Bottom: fades out over 5rem, ending at the top
++  // of the composer so no message sits behind the floating form.
++  return `linear-gradient(to bottom, transparent 0%, transparent 0rem, black ${TOP_FADE_HEIGHT}, black calc(100% - var(--app-composer-height, 0px) - ${BOTTOM_FADE_HEIGHT}), transparent calc(100% - var(--app-composer-height, 0px)))`;
+ }
+ 
+ const ChatScrollContainer = React.memo(
+diff --git a/web/src/sections/input/AppInputBar.tsx b/web/src/sections/input/AppInputBar.tsx
+index 6cf7735..e995977 100644
+--- a/web/src/sections/input/AppInputBar.tsx
++++ b/web/src/sections/input/AppInputBar.tsx
+@@ -1489,17 +1489,14 @@ const AppInputBar = React.memo(
+             data-chat-state={chatState}
+             data-accepts-send={acceptsSend}
+             className={cn(
+-              "cognirva-composer relative w-full flex flex-col shadow-box-01 bg-background-neutral-00 rounded-16"
++              "cognirva-composer relative w-full flex flex-col bg-background-neutral-00 rounded-16"
+               // # Note (from @raunakab):
+               //
+-              // `shadow-box-01` extends ~14px below the element (2px offset + 12px blur).
+-              // Because the content area in `Root` (app-layouts.tsx) uses `overflow-auto`,
+-              // shadows that exceed the container bounds are clipped.
+-              //
+-              // The 14px breathing room is now applied externally via animated spacer
+-              // divs in `AppPage.tsx` (above and below the AppInputBar) so that the
+-              // spacing can transition smoothly when switching between search and chat
+-              // modes. See the corresponding note there for details.
++              // The composer has a diffuse shadow, so the scroll content needs
++              // breathing room below it. The 14px spacer is applied externally via
++              // animated divs in `AppPage.tsx` (above and below the AppInputBar) so
++              // that the spacing can transition smoothly when switching between
++              // search and chat modes. See the corresponding note there.
+             )}
+           >
+             {/* Voice waveform overlay (positioned outside normal flow to avoid resizing input) */}
+diff --git a/web/src/views/AppPage.tsx b/web/src/views/AppPage.tsx
+index 0eed5f9..37b8baa 100644
+--- a/web/src/views/AppPage.tsx
++++ b/web/src/views/AppPage.tsx
+@@ -24,7 +24,6 @@ import { OnyxDocument, MinimalOnyxDocument } from "@/lib/search/types";
+ import { useToolConfiguration } from "@/lib/tools/hooks";
+ import { useSettings } from "@/lib/settings/hooks";
+ import Dropzone from "react-dropzone";
+-import { useAppBackground } from "@/providers/AppBackgroundProvider";
+ import AppInputBar, {
+   type AppInputBarHandle,
+   type ComposerSubmission,
+@@ -314,7 +313,6 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
+   const isPlainChat = !activeAgent || isAssistant(activeAgent);
+ 
+   const scrollContainerRef = useRef<ChatScrollContainerHandle>(null);
+-  const { hasBackground } = useAppBackground();
+   const [showScrollButton, setShowScrollButton] = useState(false);
+   const jumpToLatestReason = useJumpToLatestReason(showScrollButton);
+ 
+@@ -1179,17 +1177,14 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
+                   <div
+                     className={cn(
+                       "relative w-full flex flex-col pointer-events-auto",
+-                      appPosition.isChat() &&
+-                        (hasBackground ? "backdrop-blur-md" : "bg-background"),
++                      // A thin blur separates the floating row from the chat
++                      // without bringing back the solid band.
++                      appPosition.isChat() && "backdrop-blur-xs",
+                       onboardingVisible && "min-h-0",
+                       "md:max-w-(--app-chat-column-width)",
+                       CHAT_WIDTH_TRANSITION
+                     )}
+                   >
+-                    {/* Fades the messages that scroll under the composer */}
+-                    {appPosition.isChat() && !hasBackground && (
+-                      <div className="absolute bottom-full inset-x-0 h-6 bg-linear-to-t from-background to-transparent pointer-events-none" />
+-                    )}
+                     {/* Scroll to bottom button - positioned absolutely above AppInputBar */}
+                     {appPosition.isChat() && showScrollButton && (
+                       <div className="absolute -top-11 self-center">
+@@ -1235,13 +1230,9 @@ export default function AppPage({ firstMessage }: ChatPageProps) {
+                     {/*
+                       # Note (@raunakab)
+ 
+-                      `shadow-box-01` on AppInputBar extends ~14px below the element
+-                      (2px offset + 12px blur). Because the content area in
+-                      `RootLayout` (@opal/layouts) uses `overflow-auto`, shadows
+-                      that exceed the container bounds are clipped.
+-
+-                      The animated spacer divs above and below the AppInputBar
+-                      provide 14px of breathing room so the shadow renders fully.
++                      The AppInputBar has a diffuse shadow, so the scroll content
++                      needs breathing room below it. The animated spacer divs
++                      above and below the AppInputBar provide 14px of that room.
+                       They transition between h-0 and h-[14px] depending on whether
+                       the classification is "search" (spacer above) or "chat"
+                       (spacer below).

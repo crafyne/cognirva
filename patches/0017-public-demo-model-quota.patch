@@ -1,0 +1,87 @@
+diff --git a/backend/onyx/llm/multi_llm.py b/backend/onyx/llm/multi_llm.py
+--- a/backend/onyx/llm/multi_llm.py
++++ b/backend/onyx/llm/multi_llm.py
+@@ -48,6 +48,7 @@
+     LLMTimeoutError,
+     litellm_exception_to_safe_error,
+ )
++from onyx.llm.demo_quota import check_demo_model_quota
+ from onyx.llm.interfaces import (
+     LLM,
+     GenerationContext,
+@@ -1023,6 +1024,8 @@
+         env_injection_enabled: bool | None = None,
+         deadline: float | None = None,
+     ) -> "LiteLLMModelResponse | CustomStreamWrapper":
++        check_demo_model_quota()
++
+         # Lazy loading to avoid memory bloat for non-inference flows
+         from litellm.exceptions import BadRequestError
+ 
+diff --git a/backend/onyx/llm/demo_quota.py b/backend/onyx/llm/demo_quota.py
+new file mode 100644
+--- /dev/null
++++ b/backend/onyx/llm/demo_quota.py
+@@ -0,0 +1,38 @@
++"""Cognirva's opt-in request quota for the isolated public demo."""
++
++import os
++from math import ceil
++from time import time
++
++from onyx.llm.exceptions import LLMRateLimitError
++from shared_configs.contextvars import get_current_user_id
++
++_configured_limit = os.environ.get("COGNIRVA_DEMO_DAILY_MODEL_REQUESTS")
++_DAILY_LIMIT = int(_configured_limit) if _configured_limit is not None else None
++if _DAILY_LIMIT is not None and not 1 <= _DAILY_LIMIT <= 1000:
++    raise ValueError("COGNIRVA_DEMO_DAILY_MODEL_REQUESTS must be between 1 and 1000")
++
++_SECONDS_PER_DAY = 86400
++_SERVICE_DAILY_LIMIT = 50
++
++
++def public_demo_enabled() -> bool:
++    return _DAILY_LIMIT is not None
++
++
++def check_demo_model_quota() -> None:
++    if _DAILY_LIMIT is None:
++        return
++
++    user_id = get_current_user_id()
++    subject = f"account:{user_id}" if user_id else "service"
++    limit = _DAILY_LIMIT if user_id else _SERVICE_DAILY_LIMIT
++    now = time()
++    utc_day = int(now // _SECONDS_PER_DAY)
++    expires_in = ceil((utc_day + 1) * _SECONDS_PER_DAY - now)
++    from onyx.cache.factory import get_cache_backend
++
++    cache = get_cache_backend(operation_timeout_s=2.0)
++    key = f"cognirva:demo-model-requests:{utc_day}:{subject}"
++    if cache.incr(key, ex=expires_in) > limit:
++        raise LLMRateLimitError("The public demo's daily model request quota was reached.")
+diff --git a/backend/onyx/server/features/projects/api.py b/backend/onyx/server/features/projects/api.py
+--- a/backend/onyx/server/features/projects/api.py
++++ b/backend/onyx/server/features/projects/api.py
+@@ -46,6 +46,7 @@
+ )
+ from onyx.error_handling.error_codes import OnyxErrorCode
+ from onyx.error_handling.exceptions import OnyxError
++from onyx.llm.demo_quota import public_demo_enabled
+ from onyx.server.features.projects.models import (
+     CategorizedFilesSnapshot,
+     ChatSessionRequest,
+@@ -209,6 +210,12 @@
+     user: User = Depends(require_permission(Permission.BASIC_ACCESS)),
+     db_session: Session = Depends(get_session),
+ ) -> CategorizedFilesSnapshot:
++    if public_demo_enabled():
++        raise OnyxError(
++            OnyxErrorCode.UNAUTHORIZED,
++            "File uploads are disabled for the public demo.",
++        )
++
+     # The file names its session before that session exists, so it is private
+     # from the moment it lands and the id is what teardown finds it by.
+     if incognito_session_id is not None:

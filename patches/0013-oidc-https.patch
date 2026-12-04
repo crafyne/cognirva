@@ -1,0 +1,13 @@
+diff --git a/backend/tests/unit/onyx/auth/test_oidc_pkce.py b/backend/tests/unit/onyx/auth/test_oidc_pkce.py
+index ac4e8e7..053e253 100644
+--- a/backend/tests/unit/onyx/auth/test_oidc_pkce.py
++++ b/backend/tests/unit/onyx/auth/test_oidc_pkce.py
+@@ -109,7 +109,7 @@ def _build_test_client(
+     app.include_router(router, prefix="/auth/oidc")
+     register_onyx_exception_handlers(app)
+ 
+-    client = TestClient(app, raise_server_exceptions=False)
++    client = TestClient(app, base_url="https://testserver", raise_server_exceptions=False)
+     return client, oauth_client, user_manager
+ 
+ 

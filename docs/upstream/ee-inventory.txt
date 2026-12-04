@@ -1,0 +1,105 @@
+# Enterprise boundary audit
+# repository: https://github.com/onyx-dot-app/onyx-foss.git
+# commit: 72bf856acf597b14db0561c3ff0a68f0e798c074
+# date: 2026-11-26T13:56:17Z
+
+## Enterprise license files
+other      ./LICENSE
+ENTERPRISE ./web/src/ee/LICENSE
+other      ./.agents/skills/greptile/LICENSE
+other      ./.agents/skills/greptile/plugins/greptile/LICENSE
+other      ./cli/internal/markdown/lexers/LICENSE
+other      ./extensions/chrome/LICENSE
+other      ./terraform-provider-onyx/LICENSE
+
+## Enterprise directories
+./backend/ee
+./backend/tests/external_dependency_unit/ee
+./backend/tests/unit/ee
+./web/src/app/ee
+./web/src/ee
+
+## Enterprise file counts
+web/src/ee: 15
+web/src/app/ee: 37
+backend/ee: 1
+backend/tests containing ee: 181
+
+## Core frontend imports of @/ee
+web/src/app/admin/hooks/page.tsx:1:export { default } from "@/ee/views/admin/HooksPage";
+web/src/app/nrf/NRFPage.tsx:60:import EESearchUI from "@/ee/sections/SearchUI";
+web/src/providers/QueryControllerProvider.test.tsx:21:jest.mock("@/ee/lib/search/svc", () => ({
+web/src/providers/QueryControllerProvider.test.tsx:2:import { QueryControllerProvider } from "@/ee/providers/QueryControllerProvider";
+web/src/providers/QueryControllerProvider.test.tsx:8:import { classifyQuery, searchDocuments } from "@/ee/lib/search/svc";
+web/src/providers/QueryControllerProvider.tsx:5:import { QueryControllerProvider as EEQueryControllerProvider } from "@/ee/providers/QueryControllerProvider";
+web/src/sections/knowledge/AgentKnowledgePane.tsx:25:import { searchDocuments } from "@/ee/lib/search/svc";
+web/src/views/AppPage.tsx:124:import EESearchUI from "@/ee/sections/SearchUI";
+
+## Non-test backend imports of ee.*
+backend/alembic/check_tenant_snapshot.py:10:from ee.onyx.db.tenant_snapshot import get_snapshot
+backend/alembic/check_tenant_snapshot.py:8:from ee.onyx.db.tenant_snapshot import check_snapshot_parity
+backend/alembic/check_tenant_snapshot.py:9:from ee.onyx.db.tenant_snapshot import get_head_revision
+backend/alembic/run_multitenant_migrations.py:30:from ee.onyx.db.tenant_snapshot import ensure_template_schema
+backend/alembic/run_multitenant_migrations.py:31:from ee.onyx.db.tenant_snapshot import get_head_revision
+backend/alembic/run_multitenant_migrations.py:32:from ee.onyx.db.tenant_snapshot import store_template_snapshots
+backend/scripts/chat_feedback_dump.py:11:from ee.onyx.server.query_history.api import ChatSessionSnapshot
+backend/scripts/debugging/onyx_redis.py:13:from ee.onyx.db.user_tenant_mapping import get_tenant_id_for_email
+backend/scripts/decrypt.py:22:from ee.onyx.utils.encryption import (  # noqa: E402
+backend/scripts/reencrypt_secrets.py:36:from ee.onyx.db.rotate_encryption_key import (  # noqa: E402
+backend/scripts/search_loadtest.py:23:from ee.onyx.server.query_and_chat.models import SendSearchQueryRequest
+backend/scripts/seed_dev_license.py:19:from ee.onyx.db.license import publish_license_metadata, upsert_license  # noqa: E402
+backend/scripts/seed_dev_license.py:20:from ee.onyx.utils.license import (  # noqa: E402
+
+## Files in Enterprise directories
+web/src/app/ee/EEFeatureRedirect.tsx
+web/src/app/ee/__tests__/licenseGatedRoutes.test.ts
+web/src/app/ee/admin/export-logs/page.tsx
+web/src/app/ee/admin/groups/[id]/page.tsx
+web/src/app/ee/admin/groups/create/page.tsx
+web/src/app/ee/admin/groups/page.tsx
+web/src/app/ee/admin/layout.tsx
+web/src/app/ee/admin/performance/analytics/page.tsx
+web/src/app/ee/admin/performance/custom-analytics/CustomAnalyticsUpdateForm.tsx
+web/src/app/ee/admin/performance/custom-analytics/page.tsx
+web/src/app/ee/admin/performance/lib.test.tsx
+web/src/app/ee/admin/performance/query-history/FeedbackBadge.tsx
+web/src/app/ee/admin/performance/query-history/KickoffCSVExport.tsx
+web/src/app/ee/admin/performance/query-history/QueryHistoryTable.tsx
+web/src/app/ee/admin/performance/query-history/[id]/page.tsx
+web/src/app/ee/admin/performance/query-history/constants.ts
+web/src/app/ee/admin/performance/query-history/page.tsx
+web/src/app/ee/admin/performance/query-history/types.ts
+web/src/app/ee/admin/performance/query-history/utils.ts
+web/src/app/ee/admin/performance/usage/page.tsx
+web/src/app/ee/admin/performance/usage/types.ts
+web/src/app/ee/admin/scim/page.tsx
+web/src/app/ee/admin/service-accounts/page.tsx
+web/src/app/ee/admin/service-status/page.tsx
+web/src/app/ee/admin/spending-limits/page.tsx
+web/src/app/ee/admin/standard-answer/StandardAnswerCreationForm.tsx
+web/src/app/ee/admin/standard-answer/[id]/page.tsx
+web/src/app/ee/admin/standard-answer/hooks.ts
+web/src/app/ee/admin/standard-answer/lib.ts
+web/src/app/ee/admin/standard-answer/new/page.tsx
+web/src/app/ee/admin/standard-answer/page.tsx
+web/src/app/ee/admin/theme/AppearanceThemeSettings.tsx
+web/src/app/ee/admin/theme/Preview.tsx
+web/src/app/ee/admin/theme/page.tsx
+web/src/app/ee/agents/stats/[id]/AgentStats.tsx
+web/src/app/ee/agents/stats/[id]/page.tsx
+web/src/app/ee/layout.tsx
+web/src/ee/LICENSE
+web/src/ee/hooks/useHookExecutionLogs.ts
+web/src/ee/hooks/useHookSpecs.ts
+web/src/ee/hooks/useHooks.ts
+web/src/ee/lib/search/svc.ts
+web/src/ee/providers/QueryControllerProvider.tsx
+web/src/ee/sections/SearchCard.tsx
+web/src/ee/sections/SearchUI.tsx
+web/src/ee/views/admin/HooksPage/HookFormModal.tsx
+web/src/ee/views/admin/HooksPage/HookLogsModal.tsx
+web/src/ee/views/admin/HooksPage/HookStatusPopover.tsx
+web/src/ee/views/admin/HooksPage/hookPoints.ts
+web/src/ee/views/admin/HooksPage/index.tsx
+web/src/ee/views/admin/HooksPage/interfaces.ts
+web/src/ee/views/admin/HooksPage/svc.ts

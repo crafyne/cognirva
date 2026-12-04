@@ -1,0 +1,1224 @@
+diff --git a/backend/onyx/natural_language_processing/search_nlp_models.py b/backend/onyx/natural_language_processing/search_nlp_models.py
+index f344eaf..dd2f139 100644
+--- a/backend/onyx/natural_language_processing/search_nlp_models.py
++++ b/backend/onyx/natural_language_processing/search_nlp_models.py
+@@ -122,6 +122,11 @@ _PASSAGE_RETRY_BACKOFF = EmbeddingRetryBackoff(scale_seconds=5, max_seconds=60)
+ 
+ # OpenAI only allows 2048 embeddings to be computed at once
+ _OPENAI_MAX_INPUT_LEN = 2048
++# Workers AI does not document a batch limit. 100 keeps each request small.
++_CLOUDFLARE_MAX_INPUT_LEN = 100
++# EmbeddingGemma 2 asks for a task instruction on every input.
++_CLOUDFLARE_QUERY_PREFIX = "task: search result | query: "
++_CLOUDFLARE_PASSAGE_PREFIX = "title: none | text: "
+ # Cohere allows up to 96 embeddings in a single embedding calling
+ _COHERE_MAX_INPUT_LEN = 96
+ # Voyage caps total tokens per request (120k for voyage-4-large and
+@@ -306,6 +311,25 @@ def _bifrost_error_message(response: httpx.Response) -> str:
+     return response.text[:500] or f"HTTP {response.status_code}"
+ 
+ 
++def _cloudflare_error_message(response: httpx.Response) -> str:
++    """The Workers AI error text, e.g. "AiError: Bad input: ..."."""
++    try:
++        body: object = response.json()
++    except ValueError:
++        body = None
++    if isinstance(body, dict):
++        errors: object = body.get("errors")
++        if isinstance(errors, list):
++            messages = [
++                error["message"]
++                for error in errors
++                if isinstance(error, dict) and isinstance(error.get("message"), str)
++            ]
++            if messages:
++                return "; ".join(messages)
++    return response.text[:500] or f"HTTP {response.status_code}"
++
++
+ def format_embedding_error(
+     error: Exception,
+     service_name: str,
+@@ -434,6 +458,59 @@ class CloudEmbedding:
+             )
+         return final_embeddings
+ 
++    async def _embed_cloudflare(
++        self,
++        texts: list[str],
++        model: str | None,
++        text_type: EmbedTextType,
++    ) -> list[Embedding]:
++        """Call the native Workers AI run endpoint, which owns the model schema.
++
++        The OpenAI-compatible /ai/v1/embeddings endpoint rejects
++        EmbeddingGemma 2's body, so the provider uses /ai/run/{model}.
++        """
++        if not model:
++            raise ValueError("Model name is required for Cloudflare embedding.")
++        if not self.api_url:
++            raise ValueError("API base URL is required for Cloudflare embedding.")
++
++        prefix = (
++            _CLOUDFLARE_QUERY_PREFIX
++            if text_type == EmbedTextType.QUERY
++            else _CLOUDFLARE_PASSAGE_PREFIX
++        )
++        url = f"{self.api_url.rstrip('/')}/run/{model}"
++        headers = {"Authorization": f"Bearer {self._resolve_api_key()}"}
++        prefixed = [f"{prefix}{text}" for text in texts]
++
++        async def embed_batch(batch: list[str]) -> list[Embedding]:
++            response = await self.policy.send_async(
++                lambda: self.http_client.post(
++                    url, json={"input": batch}, headers=headers
++                )
++            )
++            if response.is_client_error and response.status_code not in (
++                401,
++                403,
++                429,
++            ):
++                raise EmbeddingRequestRejectedError(_cloudflare_error_message(response))
++            response.raise_for_status()
++            data = sorted(
++                response.json()["result"]["data"], key=lambda item: item["index"]
++            )
++            if len(data) != len(batch):
++                raise EmbeddingRequestFailedError(
++                    f"Cloudflare returned {len(data)} embeddings for "
++                    f"{len(batch)} inputs."
++                )
++            return [item["embedding"] for item in data]
++
++        final_embeddings: list[Embedding] = []
++        for batch in batch_list(prefixed, _CLOUDFLARE_MAX_INPUT_LEN):
++            final_embeddings.extend(await embed_batch(batch))
++        return final_embeddings
++
+     async def _embed_cohere(
+         self, texts: list[str], model: str | None, embedding_type: str
+     ) -> list[Embedding]:
+@@ -716,6 +793,8 @@ class CloudEmbedding:
+                 return await self._embed_openai(
+                     texts, model_name, reduced_dimension, base_url=self.api_url
+                 )
++            elif self.provider == EmbeddingProvider.CLOUDFLARE:
++                return await self._embed_cloudflare(texts, model_name, text_type)
+             elif self.provider == EmbeddingProvider.AZURE:
+                 return await self._embed_azure(texts, f"azure/{deployment_name}")
+             elif self.provider == EmbeddingProvider.LITELLM:
+@@ -736,7 +815,7 @@ class CloudEmbedding:
+                 )
+             else:
+                 raise ValueError(f"Unsupported provider: {self.provider}")
+-        except openai.AuthenticationError:
++        except (openai.AuthenticationError, openai.PermissionDeniedError):
+             raise AuthenticationError(provider=self.provider.value)
+         except (ConnectorStopSignal, EmbeddingWaitTimeoutError):
+             # Raised while waiting for a rate limit; never retried.
+@@ -746,7 +825,7 @@ class CloudEmbedding:
+             # request itself; retrying the whole call would resend good inputs.
+             raise
+         except httpx.HTTPStatusError as e:
+-            if e.response.status_code == 401:
++            if e.response.status_code in (401, 403):
+                 raise AuthenticationError(provider=str(self.provider))
+ 
+             error_string = format_embedding_error(
+diff --git a/backend/onyx/server/manage/embedding/api.py b/backend/onyx/server/manage/embedding/api.py
+index 52c7f17..d7ac3b7 100644
+--- a/backend/onyx/server/manage/embedding/api.py
++++ b/backend/onyx/server/manage/embedding/api.py
+@@ -32,6 +32,10 @@ from onyx.server.manage.embedding.models import (
+ from onyx.server.manage.embedding.probe import probe_embedding_dimension
+ from onyx.server.playground import PlaygroundRestrictedFeature, restrict_in_playground
+ from onyx.utils.logger import setup_logger
++from shared_configs.embedding_models import (
++    EmbeddingModelStatus,
++    find_embedding_model_spec,
++)
+ from shared_configs.enums import EmbeddingProvider
+ 
+ logger = setup_logger()
+@@ -82,6 +86,24 @@ def test_embedding_configuration(
+         api_version=test_llm_request.api_version,
+         deployment_name=test_llm_request.deployment_name,
+     )
++    spec = (
++        find_embedding_model_spec(
++            test_llm_request.provider_type, test_llm_request.model_name
++        )
++        if test_llm_request.model_name
++        else None
++    )
++    if (
++        spec is not None
++        and spec.status == EmbeddingModelStatus.SELECTABLE
++        and dimension != spec.model_dim
++    ):
++        raise OnyxError(
++            OnyxErrorCode.VALIDATION_ERROR,
++            f"The model {test_llm_request.model_name} returns {dimension}-dimension "
++            f"vectors, but the registry expects {spec.model_dim}. Check the model "
++            "and the base URL.",
++        )
+     return TestEmbeddingResponse(dimension=dimension)
+ 
+ 
+diff --git a/backend/onyx/server/manage/search_settings.py b/backend/onyx/server/manage/search_settings.py
+index 2ac1afd..a7f33d0 100644
+--- a/backend/onyx/server/manage/search_settings.py
++++ b/backend/onyx/server/manage/search_settings.py
+@@ -402,15 +402,17 @@ def _validate_cloud_embedding_model(
+         )
+ 
+ 
+-# Providers whose model list Onyx owns. Only SELECTABLE registry models are valid
+-# new targets for them. LiteLLM, Azure, Bifrost and OpenAI-compatible take
+-# free-form names, so they stay open.
++# Providers whose model list Onyx owns (OpenAI, Cohere, Google, Voyage,
++# Cloudflare). Only SELECTABLE registry models are valid new targets for them.
++# LiteLLM, Azure, Bifrost and OpenAI-compatible take free-form names, so they
++# stay open.
+ _REGISTRY_ONLY_CLOUD_PROVIDERS = frozenset(
+     {
+         EmbeddingProvider.OPENAI,
+         EmbeddingProvider.COHERE,
+         EmbeddingProvider.GOOGLE,
+         EmbeddingProvider.VOYAGE,
++        EmbeddingProvider.CLOUDFLARE,
+     }
+ )
+ 
+diff --git a/backend/shared_configs/embedding_models.py b/backend/shared_configs/embedding_models.py
+index c70c94b..22f2e3a 100644
+--- a/backend/shared_configs/embedding_models.py
++++ b/backend/shared_configs/embedding_models.py
+@@ -162,6 +162,12 @@ EMBEDDING_MODEL_SPECS: tuple[EmbeddingModelSpec, ...] = (
+     _cloud_spec(EmbeddingProvider.VOYAGE, "voyage-4-large", 1024, _SELECTABLE),
+     _cloud_spec(EmbeddingProvider.VOYAGE, "voyage-4", 1024, _SELECTABLE),
+     _cloud_spec(EmbeddingProvider.VOYAGE, "voyage-4-lite", 1024, _SELECTABLE),
++    _cloud_spec(
++        EmbeddingProvider.CLOUDFLARE,
++        "@cf/google/embeddinggemma-2",
++        768,
++        _SELECTABLE,
++    ),
+     # ---- LEGACY: self-hosted ----
+     _legacy_self_hosted_spec(
+         "nomic-ai/nomic-embed-text-v1", 768, True, "search_query: ", "search_document: "
+diff --git a/backend/shared_configs/enums.py b/backend/shared_configs/enums.py
+index c3dd8db..a82f5af 100644
+--- a/backend/shared_configs/enums.py
++++ b/backend/shared_configs/enums.py
+@@ -10,6 +10,7 @@ class EmbeddingProvider(str, Enum):
+     AZURE = "azure"
+     BIFROST = "bifrost"
+     OPENAI_COMPATIBLE = "openai_compatible"
++    CLOUDFLARE = "cloudflare"
+ 
+ 
+ class RerankerProvider(str, Enum):
+diff --git a/backend/tests/unit/onyx/natural_language_processing/test_cloudflare_embedding.py b/backend/tests/unit/onyx/natural_language_processing/test_cloudflare_embedding.py
+new file mode 100644
+index 0000000..22e4f69
+--- /dev/null
++++ b/backend/tests/unit/onyx/natural_language_processing/test_cloudflare_embedding.py
+@@ -0,0 +1,178 @@
++"""Requests the Cloudflare Workers AI native embedding endpoint sends."""
++
++import json
++from collections.abc import Callable
++from typing import Any
++from unittest.mock import patch
++
++import httpx
++import pytest
++from tenacity import wait_none
++
++from onyx.natural_language_processing.embedding_request_policy import (
++    EmbeddingRetryBackoff,
++)
++from onyx.natural_language_processing.exceptions import (
++    EmbeddingRequestRejectedError,
++)
++from onyx.natural_language_processing.search_nlp_models import (
++    AuthenticationError,
++    CloudEmbedding,
++)
++from shared_configs.enums import EmbeddingProvider, EmbedTextType
++
++_ACCOUNT_ID = "023e105f4ecef8ad9ca31a8372d0c353"
++_API_URL = f"https://api.cloudflare.com/client/v4/accounts/{_ACCOUNT_ID}/ai"
++_MODEL = "@cf/google/embeddinggemma-2"
++_RUN_URL = f"{_API_URL}/run/{_MODEL}"
++
++
++class _FakeWorkersAI:
++    """Records each request and answers like /ai/run/{model}."""
++
++    def __init__(
++        self,
++        respond: Callable[[httpx.Request], httpx.Response | None] | None = None,
++    ) -> None:
++        self.respond = respond
++        self.requests: list[httpx.Request] = []
++
++    @property
++    def payloads(self) -> list[dict[str, Any]]:
++        return [json.loads(request.content) for request in self.requests]
++
++    def handler(self, request: httpx.Request) -> httpx.Response:
++        self.requests.append(request)
++        if self.respond is not None and (override := self.respond(request)):
++            return override
++        payload = json.loads(request.content)
++        data = [
++            {"index": index, "embedding": [float(index), 0.0]}
++            for index, _ in enumerate(payload["input"])
++        ]
++        # Reverse the order to prove the client sorts by `index`.
++        return httpx.Response(
++            200, json={"success": True, "result": {"data": data[::-1]}}
++        )
++
++
++def _cloudflare(gateway: _FakeWorkersAI) -> CloudEmbedding:
++    embedding = CloudEmbedding(
++        api_key="cf-token",
++        provider=EmbeddingProvider.CLOUDFLARE,
++        api_url=_API_URL,
++    )
++    embedding.http_client = httpx.AsyncClient(
++        transport=httpx.MockTransport(gateway.handler)
++    )
++    return embedding
++
++
++@pytest.fixture(autouse=True)
++def _no_retry_waits() -> None:
++    with patch.object(EmbeddingRetryBackoff, "wait", lambda _self: wait_none()):
++        yield
++
++
++@pytest.mark.asyncio
++async def test_queries_get_the_search_instruction_on_the_native_endpoint() -> None:
++    gateway = _FakeWorkersAI()
++
++    async with _cloudflare(gateway) as embedding:
++        result = await embedding.embed(
++            texts=["a", "bb"],
++            text_type=EmbedTextType.QUERY,
++            model_name=_MODEL,
++        )
++
++    assert result == [[0.0, 0.0], [1.0, 0.0]]
++    (request,) = gateway.requests
++    assert str(request.url) == _RUN_URL
++    assert request.headers["Authorization"] == "Bearer cf-token"
++    assert gateway.payloads[0] == {
++        "input": ["task: search result | query: a", "task: search result | query: bb"]
++    }
++
++
++@pytest.mark.asyncio
++async def test_passages_get_the_document_instruction() -> None:
++    gateway = _FakeWorkersAI()
++
++    async with _cloudflare(gateway) as embedding:
++        await embedding.embed(
++            texts=["doc"],
++            text_type=EmbedTextType.PASSAGE,
++            model_name=_MODEL,
++        )
++
++    assert gateway.payloads[0] == {"input": ["title: none | text: doc"]}
++
++
++@pytest.mark.asyncio
++async def test_more_than_one_hundred_inputs_split_into_batches() -> None:
++    gateway = _FakeWorkersAI()
++
++    async with _cloudflare(gateway) as embedding:
++        result = await embedding.embed(
++            texts=[f"text-{index}" for index in range(250)],
++            text_type=EmbedTextType.PASSAGE,
++            model_name=_MODEL,
++        )
++
++    assert len(result) == 250
++    assert [len(payload["input"]) for payload in gateway.payloads] == [100, 100, 50]
++
++
++@pytest.mark.asyncio
++async def test_a_rejected_token_raises_the_provider_auth_error() -> None:
++    gateway = _FakeWorkersAI(
++        respond=lambda _: httpx.Response(401, json={"success": False})
++    )
++
++    async with _cloudflare(gateway) as embedding:
++        with pytest.raises(AuthenticationError):
++            await embedding.embed(
++                texts=["a"],
++                text_type=EmbedTextType.QUERY,
++                model_name=_MODEL,
++            )
++
++
++@pytest.mark.asyncio
++async def test_a_token_without_workers_ai_permission_raises_the_provider_auth_error() -> (
++    None
++):
++    gateway = _FakeWorkersAI(
++        respond=lambda _: httpx.Response(403, json={"success": False})
++    )
++
++    async with _cloudflare(gateway) as embedding:
++        with pytest.raises(AuthenticationError):
++            await embedding.embed(
++                texts=["a"],
++                text_type=EmbedTextType.QUERY,
++                model_name=_MODEL,
++            )
++
++
++@pytest.mark.asyncio
++async def test_a_bad_input_names_the_provider_error_without_a_retry() -> None:
++    gateway = _FakeWorkersAI(
++        respond=lambda _: httpx.Response(
++            400,
++            json={
++                "success": False,
++                "errors": [{"message": "AiError: Bad input: missing input"}],
++            },
++        )
++    )
++
++    async with _cloudflare(gateway) as embedding:
++        with pytest.raises(EmbeddingRequestRejectedError) as exc:
++            await embedding.embed(
++                texts=["a"],
++                text_type=EmbedTextType.QUERY,
++                model_name=_MODEL,
++            )
++
++    assert "missing input" in str(exc.value)
+diff --git a/backend/tests/unit/onyx/server/manage/embedding/test_embedding_api.py b/backend/tests/unit/onyx/server/manage/embedding/test_embedding_api.py
+index 6792115..fcf4434 100644
+--- a/backend/tests/unit/onyx/server/manage/embedding/test_embedding_api.py
++++ b/backend/tests/unit/onyx/server/manage/embedding/test_embedding_api.py
+@@ -163,6 +163,7 @@ def test_connection_test_reuses_saved_api_key() -> None:
+         ),
+         patch("onyx.server.manage.embedding.probe.EmbeddingModel") as model,
+     ):
++        model.return_value.encode.return_value = [[0.0] * 1536]
+         run_embedding_test(request, _=MagicMock(), db_session=MagicMock())
+     auth = model.call_args.kwargs["auth"]
+     assert isinstance(auth, ApiKeyEmbeddingAuth)
+@@ -182,6 +183,7 @@ def test_workload_identity_connection_test_never_loads_saved_key() -> None:
+         patch("onyx.server.manage.embedding.api.fetch_embedding_provider") as fetch,
+         patch("onyx.server.manage.embedding.probe.EmbeddingModel") as model,
+     ):
++        model.return_value.encode.return_value = [[0.0] * 3072]
+         run_embedding_test(request, _=MagicMock(), db_session=MagicMock())
+     fetch.assert_not_called()
+     assert isinstance(model.call_args.kwargs["auth"], VertexEmbeddingAuth)
+@@ -242,3 +244,24 @@ def test_a_rejected_key_names_the_key_as_the_problem() -> None:
+         with pytest.raises(OnyxError) as exc:
+             run_embedding_test(request, _=MagicMock(), db_session=MagicMock())
+     assert "rejected the API key" in exc.value.detail
++
++
++def test_a_selectable_model_probe_rejects_a_wrong_dimension() -> None:
++    request = EmbeddingTestRequest(
++        provider_type=EmbeddingProvider.CLOUDFLARE,
++        api_key="cf-token",
++        api_url=(
++            "https://api.cloudflare.com/client/v4/accounts/"
++            "023e105f4ecef8ad9ca31a8372d0c353/ai/v1"
++        ),
++        model_name="@cf/google/embeddinggemma-2",
++    )
++    with patch(
++        "onyx.server.manage.embedding.api.probe_embedding_dimension",
++        return_value=512,
++    ):
++        with pytest.raises(OnyxError) as exc:
++            run_embedding_test(request, _=MagicMock(), db_session=MagicMock())
++
++    assert "512" in exc.value.detail
++    assert "768" in exc.value.detail
+diff --git a/web/src/i18n/messages/ar.json b/web/src/i18n/messages/ar.json
+index 235e550..c650e67 100644
+--- a/web/src/i18n/messages/ar.json
++++ b/web/src/i18n/messages/ar.json
+@@ -6449,7 +6449,10 @@
+         "serviceAccountJsonRequired": "JSON حساب الخدمة مطلوب",
+         "targetUrlRequired": "عنوان URL الهدف مطلوب",
+         "urlInvalid": "يجب أن يكون عنوان URL صالحًا",
+-        "googleProjectRequired": "معرّف مشروع GCP مطلوب"
++        "googleProjectRequired": "معرّف مشروع GCP مطلوب",
++        "cloudflareAccountIdRequired": "معرّف الحساب مطلوب",
++        "cloudflareAccountIdInvalid": "يجب أن يتكوّن معرّف الحساب من 32 حرفًا سداسيًا عشريًا صغيرًا",
++        "httpsUrlRequired": "يجب أن يكون عنوان URL من نوع HTTPS"
+       },
+       "vectorQuantization": {
+         "description": "خزّن متجهات المستندات بعدد أقل من البتات ليستخدم البحث المتجهي ذاكرة أقل. قد يؤدي تقليل عدد البتات إلى خفض جودة البحث. عند تغيير هذا الإعداد وحده، يُعاد بناء الفهرس من المتجهات المخزنة دون إعادة التضمين.",
+@@ -6502,7 +6505,8 @@
+         "e5BaseV2": "نموذج تضمين للغة الإنجليزية من عائلة E5 من Microsoft. يوازن بين السرعة وجودة البحث.",
+         "e5SmallV2": "أصغر وأسرع إصدار من سلسلة نماذج E5. إذا كنت تشغّل {appName} على نظام محدود الموارد فقد يكون هذا خيارًا جيدًا.",
+         "multilingualE5Base": "للمجموعات النصية بلغات غير الإنجليزية، هذا هو الخيار المناسب.",
+-        "multilingualE5Small": "للمجموعات النصية بلغات غير الإنجليزية مع نظام محدود الموارد، هذا هو الخيار المناسب."
++        "multilingualE5Small": "للمجموعات النصية بلغات غير الإنجليزية مع نظام محدود الموارد، هذا هو الخيار المناسب.",
++        "embeddinggemma2": "نموذج التضمين المفتوح من Google DeepMind على Cloudflare Workers AI. مخرجات بـ768 بُعدًا وسياق من 8,192 رمزًا."
+       },
+       "ccPairIdsBackfill": {
+         "complete": {
+@@ -6579,6 +6583,16 @@
+       },
+       "placeholders": {
+         "apiUrl": "https://..."
++      },
++      "cloudflare": {
++        "accountId": {
++          "title": "معرّف الحساب",
++          "description": "معرّف الحساب المكوّن من 32 حرفًا في Cloudflare الذي يملك نموذج Workers AI. يبني {appName} عنوان Workers AI الأساسي منه.",
++          "placeholder": "مثال، 023e105f4ecef8ad9ca31a8372d0c353"
++        },
++        "apiUrl": {
++          "description": "حُفظ هذا المزوّد بعنوان أساسي مخصص. يضيف {appName} مسار تشغيل Workers AI."
++        }
+       }
+     },
+     "indexing": {
+diff --git a/web/src/i18n/messages/de.json b/web/src/i18n/messages/de.json
+index 63325f8..aa320c1 100644
+--- a/web/src/i18n/messages/de.json
++++ b/web/src/i18n/messages/de.json
+@@ -6449,7 +6449,10 @@
+         "serviceAccountJsonRequired": "Dienstkonto-JSON ist erforderlich",
+         "targetUrlRequired": "Ziel-URL ist erforderlich",
+         "urlInvalid": "Muss eine gültige URL sein",
+-        "googleProjectRequired": "GCP-Projekt-ID ist erforderlich"
++        "googleProjectRequired": "GCP-Projekt-ID ist erforderlich",
++        "cloudflareAccountIdRequired": "Konto-ID ist erforderlich",
++        "cloudflareAccountIdInvalid": "Die Konto-ID muss aus 32 kleingeschriebenen Hexadezimalzeichen bestehen",
++        "httpsUrlRequired": "Muss eine HTTPS-URL sein"
+       },
+       "vectorQuantization": {
+         "description": "Speichern Sie Dokumentvektoren mit weniger Bits, damit die Vektorsuche weniger Speicher benötigt. Weniger Bits können die Suchqualität verringern. Wenn Sie nur diese Einstellung ändern, wird der Index aus den gespeicherten Vektoren neu aufgebaut, ohne erneutes Embedding.",
+@@ -6502,7 +6505,8 @@
+         "e5BaseV2": "Englisches Embedding-Modell aus der E5-Familie von Microsoft. Ausgewogen zwischen Geschwindigkeit und Suchqualität.",
+         "e5SmallV2": "Die kleinste und schnellste Variante der E5-Modellreihe. Eine gute Wahl, wenn {appName} auf einem System mit begrenzten Ressourcen läuft.",
+         "multilingualE5Base": "Für Korpora in anderen Sprachen als Englisch ist dies die richtige Wahl.",
+-        "multilingualE5Small": "Für Korpora in anderen Sprachen als Englisch auf einem System mit begrenzten Ressourcen ist dies die richtige Wahl."
++        "multilingualE5Small": "Für Korpora in anderen Sprachen als Englisch auf einem System mit begrenzten Ressourcen ist dies die richtige Wahl.",
++        "embeddinggemma2": "Googles offenes Einbettungsmodell von DeepMind auf Cloudflare Workers AI. 768-dimensionale Ausgabe und ein Kontextfenster von 8.192 Token."
+       },
+       "ccPairIdsBackfill": {
+         "complete": {
+@@ -6579,6 +6583,16 @@
+       },
+       "placeholders": {
+         "apiUrl": "https://..."
++      },
++      "cloudflare": {
++        "accountId": {
++          "title": "Konto-ID",
++          "description": "Die 32-stellige ID des Cloudflare-Kontos, dem das Workers-AI-Modell gehört. {appName} baut daraus die Workers-AI-Basis-URL.",
++          "placeholder": "z. B. 023e105f4ecef8ad9ca31a8372d0c353"
++        },
++        "apiUrl": {
++          "description": "Dieser Anbieter wurde mit einer benutzerdefinierten Basis-URL gespeichert. {appName} hängt den Workers-AI-Ausführungspfad daran an."
++        }
+       }
+     },
+     "indexing": {
+diff --git a/web/src/i18n/messages/en.json b/web/src/i18n/messages/en.json
+index 96e9b4a..ec2ff72 100644
+--- a/web/src/i18n/messages/en.json
++++ b/web/src/i18n/messages/en.json
+@@ -6449,7 +6449,10 @@
+         "serviceAccountJsonRequired": "Service account JSON is required",
+         "targetUrlRequired": "Target URL is required",
+         "urlInvalid": "Must be a valid URL",
+-        "googleProjectRequired": "GCP Project ID is required"
++        "googleProjectRequired": "GCP Project ID is required",
++        "cloudflareAccountIdRequired": "Account ID is required",
++        "cloudflareAccountIdInvalid": "Account ID must be 32 lowercase hexadecimal characters",
++        "httpsUrlRequired": "Must be an HTTPS URL"
+       },
+       "vectorQuantization": {
+         "description": "Store document vectors with fewer bits so vector search uses less memory. Fewer bits can lower search quality. Changing only this setting rebuilds the index from the stored vectors, without re-embedding.",
+@@ -6502,7 +6505,8 @@
+         "e5BaseV2": "English embedding model from Microsoft's E5 family. A balance of speed and search quality.",
+         "e5SmallV2": "The smallest and fastest version of the E5 line of models. If you're running {appName} on a resource constrained system, then this may be a good choice.",
+         "multilingualE5Base": "For corpora in other languages besides English, this is the one to choose.",
+-        "multilingualE5Small": "For corpora in other languages besides English, as well as being on a resource constrained system, this is the one to choose."
++        "multilingualE5Small": "For corpora in other languages besides English, as well as being on a resource constrained system, this is the one to choose.",
++        "embeddinggemma2": "Google DeepMind's open embedding model on Cloudflare Workers AI. 768-dimension output and an 8,192-token context window."
+       },
+       "ccPairIdsBackfill": {
+         "complete": {
+@@ -6579,6 +6583,16 @@
+       },
+       "placeholders": {
+         "apiUrl": "https://..."
++      },
++      "cloudflare": {
++        "accountId": {
++          "title": "Account ID",
++          "description": "The 32-character ID of the Cloudflare account that owns the Workers AI model. {appName} builds the Workers AI base URL from it.",
++          "placeholder": "e.g., 023e105f4ecef8ad9ca31a8372d0c353"
++        },
++        "apiUrl": {
++          "description": "This provider was saved with a custom base URL. {appName} appends the Workers AI run path to it."
++        }
+       }
+     },
+     "indexing": {
+diff --git a/web/src/i18n/messages/es.json b/web/src/i18n/messages/es.json
+index 6abb4ec..6cd54b6 100644
+--- a/web/src/i18n/messages/es.json
++++ b/web/src/i18n/messages/es.json
+@@ -6449,7 +6449,10 @@
+         "serviceAccountJsonRequired": "El JSON de la cuenta de servicio es obligatorio",
+         "targetUrlRequired": "La URL de destino es obligatoria",
+         "urlInvalid": "Debe ser una URL válida",
+-        "googleProjectRequired": "Se requiere el ID del proyecto de GCP"
++        "googleProjectRequired": "Se requiere el ID del proyecto de GCP",
++        "cloudflareAccountIdRequired": "El ID de cuenta es obligatorio",
++        "cloudflareAccountIdInvalid": "El ID de cuenta debe tener 32 caracteres hexadecimales en minúscula",
++        "httpsUrlRequired": "Debe ser una URL HTTPS"
+       },
+       "vectorQuantization": {
+         "description": "Almacena los vectores de los documentos con menos bits para que la búsqueda vectorial use menos memoria. Menos bits pueden reducir la calidad de la búsqueda. Si solo cambias este ajuste, el índice se reconstruye a partir de los vectores almacenados, sin volver a generar embeddings.",
+@@ -6502,7 +6505,8 @@
+         "e5BaseV2": "Modelo de embeddings en inglés de la familia E5 de Microsoft. Equilibra velocidad y calidad de búsqueda.",
+         "e5SmallV2": "La versión más pequeña y rápida de la línea de modelos E5. Si ejecutas {appName} en un sistema con recursos limitados, puede ser una buena opción.",
+         "multilingualE5Base": "Para corpus en idiomas distintos del inglés, esta es la opción indicada.",
+-        "multilingualE5Small": "Para corpus en idiomas distintos del inglés en un sistema con recursos limitados, esta es la opción indicada."
++        "multilingualE5Small": "Para corpus en idiomas distintos del inglés en un sistema con recursos limitados, esta es la opción indicada.",
++        "embeddinggemma2": "El modelo de embeddings abierto de Google DeepMind en Cloudflare Workers AI. Salida de 768 dimensiones y una ventana de contexto de 8.192 tokens."
+       },
+       "ccPairIdsBackfill": {
+         "complete": {
+@@ -6579,6 +6583,16 @@
+       },
+       "placeholders": {
+         "apiUrl": "https://..."
++      },
++      "cloudflare": {
++        "accountId": {
++          "title": "ID de cuenta",
++          "description": "El ID de 32 caracteres de la cuenta de Cloudflare que posee el modelo de Workers AI. {appName} construye la URL base de Workers AI a partir de él.",
++          "placeholder": "p. ej., 023e105f4ecef8ad9ca31a8372d0c353"
++        },
++        "apiUrl": {
++          "description": "Este proveedor se guardó con una URL base personalizada. {appName} añade la ruta de ejecución de Workers AI."
++        }
+       }
+     },
+     "indexing": {
+diff --git a/web/src/i18n/messages/fr.json b/web/src/i18n/messages/fr.json
+index 9b39226..27eff91 100644
+--- a/web/src/i18n/messages/fr.json
++++ b/web/src/i18n/messages/fr.json
+@@ -6449,7 +6449,10 @@
+         "serviceAccountJsonRequired": "Le JSON du compte de service est obligatoire",
+         "targetUrlRequired": "L'URL cible est obligatoire",
+         "urlInvalid": "Doit être une URL valide",
+-        "googleProjectRequired": "L’ID du projet GCP est requis"
++        "googleProjectRequired": "L’ID du projet GCP est requis",
++        "cloudflareAccountIdRequired": "L'ID de compte est obligatoire",
++        "cloudflareAccountIdInvalid": "L'ID de compte doit comporter 32 caractères hexadécimaux minuscules",
++        "httpsUrlRequired": "Doit être une URL HTTPS"
+       },
+       "vectorQuantization": {
+         "description": "Stockez les vecteurs des documents avec moins de bits pour que la recherche vectorielle utilise moins de mémoire. Moins de bits peuvent réduire la qualité de la recherche. Si vous modifiez uniquement ce paramètre, l'index est reconstruit à partir des vecteurs stockés, sans recalculer les embeddings.",
+@@ -6502,7 +6505,8 @@
+         "e5BaseV2": "Modèle d'embedding anglais de la famille E5 de Microsoft. Un équilibre entre vitesse et qualité de recherche.",
+         "e5SmallV2": "La version la plus petite et la plus rapide de la gamme E5. Un bon choix si {appName} tourne sur un système aux ressources limitées.",
+         "multilingualE5Base": "Pour les corpus dans d'autres langues que l'anglais, c'est le modèle à choisir.",
+-        "multilingualE5Small": "Pour les corpus dans d'autres langues que l'anglais sur un système aux ressources limitées, c'est le modèle à choisir."
++        "multilingualE5Small": "Pour les corpus dans d'autres langues que l'anglais sur un système aux ressources limitées, c'est le modèle à choisir.",
++        "embeddinggemma2": "Le modèle d'embedding ouvert de Google DeepMind sur Cloudflare Workers AI. Sortie en 768 dimensions et fenêtre de contexte de 8 192 tokens."
+       },
+       "ccPairIdsBackfill": {
+         "complete": {
+@@ -6579,6 +6583,16 @@
+       },
+       "placeholders": {
+         "apiUrl": "https://..."
++      },
++      "cloudflare": {
++        "accountId": {
++          "title": "ID de compte",
++          "description": "L'ID à 32 caractères du compte Cloudflare propriétaire du modèle Workers AI. {appName} construit l'URL de base Workers AI à partir de cet ID.",
++          "placeholder": "ex. : 023e105f4ecef8ad9ca31a8372d0c353"
++        },
++        "apiUrl": {
++          "description": "Ce fournisseur a été enregistré avec une URL de base personnalisée. {appName} ajoute le chemin d'exécution Workers AI."
++        }
+       }
+     },
+     "indexing": {
+diff --git a/web/src/i18n/messages/ja.json b/web/src/i18n/messages/ja.json
+index 555fd61..d1459f0 100644
+--- a/web/src/i18n/messages/ja.json
++++ b/web/src/i18n/messages/ja.json
+@@ -6449,7 +6449,10 @@
+         "serviceAccountJsonRequired": "サービスアカウント JSON は必須です",
+         "targetUrlRequired": "ターゲット URL は必須です",
+         "urlInvalid": "有効な URL を入力してください",
+-        "googleProjectRequired": "GCP プロジェクト ID が必要です"
++        "googleProjectRequired": "GCP プロジェクト ID が必要です",
++        "cloudflareAccountIdRequired": "アカウント ID は必須です",
++        "cloudflareAccountIdInvalid": "アカウント ID は 32 文字の小文字の 16 進数である必要があります",
++        "httpsUrlRequired": "HTTPS URL である必要があります"
+       },
+       "vectorQuantization": {
+         "description": "ドキュメントのベクトルを少ないビット数で保存し、ベクトル検索のメモリ使用量を削減します。ビット数が少ないほど検索品質が低下する場合があります。この設定のみを変更した場合、保存済みのベクトルからインデックスを再構築し、再埋め込みは行いません。",
+@@ -6502,7 +6505,8 @@
+         "e5BaseV2": "Microsoft の E5 ファミリーの英語埋め込みモデル。速度と検索品質のバランスが取れています。",
+         "e5SmallV2": "E5 系モデルの中で最小かつ最速のバージョン。リソースが限られた環境で {appName} を実行している場合に適しています。",
+         "multilingualE5Base": "英語以外の言語のコーパスには、これを選択してください。",
+-        "multilingualE5Small": "英語以外の言語のコーパスで、かつリソースが限られた環境の場合は、これを選択してください。"
++        "multilingualE5Small": "英語以外の言語のコーパスで、かつリソースが限られた環境の場合は、これを選択してください。",
++        "embeddinggemma2": "Cloudflare Workers AI 上の Google DeepMind のオープン埋め込みモデル。768 次元の出力と 8,192 トークンのコンテキストウィンドウ。"
+       },
+       "ccPairIdsBackfill": {
+         "complete": {
+@@ -6579,6 +6583,16 @@
+       },
+       "placeholders": {
+         "apiUrl": "https://..."
++      },
++      "cloudflare": {
++        "accountId": {
++          "title": "アカウント ID",
++          "description": "Workers AI モデルを所有する Cloudflare アカウントの 32 文字の ID です。{appName} はこの ID から Workers AI のベース URL を構築します。",
++          "placeholder": "例: 023e105f4ecef8ad9ca31a8372d0c353"
++        },
++        "apiUrl": {
++          "description": "このプロバイダーはカスタムベース URL で保存されています。{appName} は Workers AI の実行パスを追加します。"
++        }
+       }
+     },
+     "indexing": {
+diff --git a/web/src/i18n/messages/ko.json b/web/src/i18n/messages/ko.json
+index be159ad..d9c7b96 100644
+--- a/web/src/i18n/messages/ko.json
++++ b/web/src/i18n/messages/ko.json
+@@ -6449,7 +6449,10 @@
+         "serviceAccountJsonRequired": "서비스 계정 JSON은 필수입니다",
+         "targetUrlRequired": "대상 URL은 필수입니다",
+         "urlInvalid": "유효한 URL이어야 합니다",
+-        "googleProjectRequired": "GCP 프로젝트 ID가 필요합니다"
++        "googleProjectRequired": "GCP 프로젝트 ID가 필요합니다",
++        "cloudflareAccountIdRequired": "계정 ID는 필수입니다",
++        "cloudflareAccountIdInvalid": "계정 ID는 32자리 소문자 16진수여야 합니다",
++        "httpsUrlRequired": "HTTPS URL이어야 합니다"
+       },
+       "vectorQuantization": {
+         "description": "문서 벡터를 더 적은 비트로 저장하여 벡터 검색의 메모리 사용량을 줄입니다. 비트 수가 적을수록 검색 품질이 낮아질 수 있습니다. 이 설정만 변경하면 저장된 벡터로 인덱스를 다시 구축하며, 다시 임베딩하지 않습니다.",
+@@ -6502,7 +6505,8 @@
+         "e5BaseV2": "Microsoft E5 계열의 영어 임베딩 모델입니다. 속도와 검색 품질의 균형을 갖추었습니다.",
+         "e5SmallV2": "E5 모델 계열 중 가장 작고 빠른 버전입니다. 리소스가 제한된 시스템에서 {appName}를 실행한다면 좋은 선택입니다.",
+         "multilingualE5Base": "영어 이외의 언어로 된 코퍼스에는 이 모델을 선택하세요.",
+-        "multilingualE5Small": "영어 이외의 언어로 된 코퍼스이면서 리소스가 제한된 시스템이라면 이 모델을 선택하세요."
++        "multilingualE5Small": "영어 이외의 언어로 된 코퍼스이면서 리소스가 제한된 시스템이라면 이 모델을 선택하세요.",
++        "embeddinggemma2": "Cloudflare Workers AI의 Google DeepMind 오픈 임베딩 모델입니다. 768차원 출력과 8,192 토큰 컨텍스트 창을 제공합니다."
+       },
+       "ccPairIdsBackfill": {
+         "complete": {
+@@ -6579,6 +6583,16 @@
+       },
+       "placeholders": {
+         "apiUrl": "https://..."
++      },
++      "cloudflare": {
++        "accountId": {
++          "title": "계정 ID",
++          "description": "Workers AI 모델을 소유한 Cloudflare 계정의 32자리 ID입니다. {appName}이(가) 이 ID로 Workers AI 기본 URL을 만듭니다.",
++          "placeholder": "예: 023e105f4ecef8ad9ca31a8372d0c353"
++        },
++        "apiUrl": {
++          "description": "이 공급자는 사용자 지정 기본 URL로 저장되었습니다. {appName}이(가) Workers AI 실행 경로를 추가합니다."
++        }
+       }
+     },
+     "indexing": {
+diff --git a/web/src/i18n/messages/pt.json b/web/src/i18n/messages/pt.json
+index ec75c81..dcdd1be 100644
+--- a/web/src/i18n/messages/pt.json
++++ b/web/src/i18n/messages/pt.json
+@@ -6449,7 +6449,10 @@
+         "serviceAccountJsonRequired": "O JSON da conta de serviço é obrigatório",
+         "targetUrlRequired": "A URL de destino é obrigatória",
+         "urlInvalid": "Deve ser uma URL válida",
+-        "googleProjectRequired": "O ID do projeto GCP é obrigatório"
++        "googleProjectRequired": "O ID do projeto GCP é obrigatório",
++        "cloudflareAccountIdRequired": "O ID da conta é obrigatório",
++        "cloudflareAccountIdInvalid": "O ID da conta deve ter 32 caracteres hexadecimais minúsculos",
++        "httpsUrlRequired": "Deve ser uma URL HTTPS"
+       },
+       "vectorQuantization": {
+         "description": "Armazene os vetores dos documentos com menos bits para que a pesquisa vetorial use menos memória. Menos bits podem reduzir a qualidade da pesquisa. Se você alterar apenas esta configuração, o índice será reconstruído a partir dos vetores armazenados, sem gerar embeddings novamente.",
+@@ -6502,7 +6505,8 @@
+         "e5BaseV2": "Modelo de embeddings em inglês da família E5 da Microsoft. Equilibra velocidade e qualidade de busca.",
+         "e5SmallV2": "A versão menor e mais rápida da linha de modelos E5. Se você executa o {appName} em um sistema com recursos limitados, pode ser uma boa escolha.",
+         "multilingualE5Base": "Para corpora em outros idiomas além do inglês, esta é a escolha certa.",
+-        "multilingualE5Small": "Para corpora em outros idiomas além do inglês em um sistema com recursos limitados, esta é a escolha certa."
++        "multilingualE5Small": "Para corpora em outros idiomas além do inglês em um sistema com recursos limitados, esta é a escolha certa.",
++        "embeddinggemma2": "O modelo de embedding aberto do Google DeepMind no Cloudflare Workers AI. Saída de 768 dimensões e janela de contexto de 8.192 tokens."
+       },
+       "ccPairIdsBackfill": {
+         "complete": {
+@@ -6579,6 +6583,16 @@
+       },
+       "placeholders": {
+         "apiUrl": "https://..."
++      },
++      "cloudflare": {
++        "accountId": {
++          "title": "ID da conta",
++          "description": "O ID de 32 caracteres da conta Cloudflare que possui o modelo Workers AI. O {appName} monta a URL base do Workers AI a partir dele.",
++          "placeholder": "ex.: 023e105f4ecef8ad9ca31a8372d0c353"
++        },
++        "apiUrl": {
++          "description": "Este provedor foi salvo com uma URL base personalizada. O {appName} acrescenta o caminho de execução do Workers AI."
++        }
+       }
+     },
+     "indexing": {
+diff --git a/web/src/i18n/messages/zh.json b/web/src/i18n/messages/zh.json
+index 1098ca1..614d64d 100644
+--- a/web/src/i18n/messages/zh.json
++++ b/web/src/i18n/messages/zh.json
+@@ -6449,7 +6449,10 @@
+         "serviceAccountJsonRequired": "服务账号 JSON 为必填项",
+         "targetUrlRequired": "目标 URL 为必填项",
+         "urlInvalid": "必须是有效的 URL",
+-        "googleProjectRequired": "必须填写 GCP 项目 ID"
++        "googleProjectRequired": "必须填写 GCP 项目 ID",
++        "cloudflareAccountIdRequired": "账户 ID 为必填项",
++        "cloudflareAccountIdInvalid": "账户 ID 必须为 32 位小写十六进制字符",
++        "httpsUrlRequired": "必须为 HTTPS URL"
+       },
+       "vectorQuantization": {
+         "description": "使用更少的位存储文档向量，以减少向量搜索的内存占用。位数越少，搜索质量可能越低。仅更改此设置时，将使用已存储的向量重建索引，无需重新嵌入。",
+@@ -6502,7 +6505,8 @@
+         "e5BaseV2": "Microsoft E5 系列的英文嵌入模型。在速度与搜索质量之间取得平衡。",
+         "e5SmallV2": "E5 系列模型中最小、最快的版本。如果您在资源受限的系统上运行 {appName}，这是一个不错的选择。",
+         "multilingualE5Base": "如果语料库包含英语以外的语言，请选择此模型。",
+-        "multilingualE5Small": "如果语料库包含英语以外的语言，且系统资源受限，请选择此模型。"
++        "multilingualE5Small": "如果语料库包含英语以外的语言，且系统资源受限，请选择此模型。",
++        "embeddinggemma2": "Google DeepMind 在 Cloudflare Workers AI 上的开放嵌入模型。768 维输出和 8,192 个 token 的上下文窗口。"
+       },
+       "ccPairIdsBackfill": {
+         "complete": {
+@@ -6579,6 +6583,16 @@
+       },
+       "placeholders": {
+         "apiUrl": "https://..."
++      },
++      "cloudflare": {
++        "accountId": {
++          "title": "账户 ID",
++          "description": "拥有 Workers AI 模型的 Cloudflare 账户的 32 位 ID。{appName} 使用它构建 Workers AI 基础 URL。",
++          "placeholder": "例如，023e105f4ecef8ad9ca31a8372d0c353"
++        },
++        "apiUrl": {
++          "description": "此提供商已保存自定义基础 URL。{appName} 会附加 Workers AI 运行路径。"
++        }
+       }
+     },
+     "indexing": {
+diff --git a/web/src/lib/searchSettings/cloudflare.test.ts b/web/src/lib/searchSettings/cloudflare.test.ts
+new file mode 100644
+index 0000000..2e4beaf
+--- /dev/null
++++ b/web/src/lib/searchSettings/cloudflare.test.ts
+@@ -0,0 +1,37 @@
++import {
++  cloudflareBaseUrl,
++  isCloudflareAccountId,
++  parseCloudflareAccountId,
++} from "@/lib/searchSettings/cloudflare";
++
++const ACCOUNT_ID = "023e105f4ecef8ad9ca31a8372d0c353";
++const BASE_URL = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/ai`;
++
++it("builds the Workers AI base URL from an account id", () => {
++  expect(cloudflareBaseUrl(ACCOUNT_ID)).toBe(BASE_URL);
++});
++
++it("rejects non-lowercase-hex account ids", () => {
++  expect(isCloudflareAccountId(ACCOUNT_ID)).toBe(true);
++  expect(isCloudflareAccountId(ACCOUNT_ID.toUpperCase())).toBe(false);
++  expect(isCloudflareAccountId("abc")).toBe(false);
++});
++
++it("parses a stored Workers AI URL and ignores any other gateway URL", () => {
++  expect(parseCloudflareAccountId(BASE_URL)).toBe(ACCOUNT_ID);
++  expect(parseCloudflareAccountId(`${BASE_URL}/`)).toBe(ACCOUNT_ID);
++  expect(
++    parseCloudflareAccountId(
++      "https://gateway.ai.cloudflare.com/v1/a/b/workers-ai/v1"
++    )
++  ).toBeNull();
++  expect(parseCloudflareAccountId(null)).toBeNull();
++});
++
++it("does not treat a proxy that mirrors the Cloudflare path as the Workers AI URL", () => {
++  expect(
++    parseCloudflareAccountId(
++      `https://proxy.internal/client/v4/accounts/${ACCOUNT_ID}/ai`
++    )
++  ).toBeNull();
++});
+diff --git a/web/src/lib/searchSettings/cloudflare.ts b/web/src/lib/searchSettings/cloudflare.ts
+new file mode 100644
+index 0000000..3bbda46
+--- /dev/null
++++ b/web/src/lib/searchSettings/cloudflare.ts
+@@ -0,0 +1,18 @@
++const CLOUDFLARE_ACCOUNT_ID_PATTERN = /^[0-9a-f]{32}$/;
++const CLOUDFLARE_API_URL_PATTERN =
++  /^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/([0-9a-f]{32})\/ai\/?$/;
++
++export function isCloudflareAccountId(value: string): boolean {
++  return CLOUDFLARE_ACCOUNT_ID_PATTERN.test(value);
++}
++
++export function cloudflareBaseUrl(accountId: string): string {
++  return `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai`;
++}
++
++export function parseCloudflareAccountId(
++  apiUrl: string | null | undefined
++): string | null {
++  if (!apiUrl) return null;
++  return CLOUDFLARE_API_URL_PATTERN.exec(apiUrl)?.[1] ?? null;
++}
+diff --git a/web/src/lib/searchSettings/constants.ts b/web/src/lib/searchSettings/constants.ts
+index 2fefc5e..b134cc0 100644
+--- a/web/src/lib/searchSettings/constants.ts
++++ b/web/src/lib/searchSettings/constants.ts
+@@ -3,6 +3,7 @@ import {
+   SvgAzure,
+   SvgBifrost,
+   SvgCohere,
++  SvgCloudflare,
+   SvgGoogle,
+   SvgIBM,
+   SvgLiteLLM,
+@@ -254,6 +255,25 @@ export const CLOUD_BASED_PROVIDERS: EmbeddingProvider[] = [
+     apiLink: "https://platform.openai.com/docs/api-reference/embeddings/create",
+     embeddingModels: [],
+   },
++  {
++    providerName: EmbeddingProviderName.CLOUDFLARE,
++    displayName: "Cloudflare Workers AI",
++    icon: SvgCloudflare,
++    docsLink:
++      "https://developers.cloudflare.com/workers-ai/models/embeddinggemma-2/",
++    apiLink: "https://dash.cloudflare.com/profile/api-tokens",
++    costslink: "https://developers.cloudflare.com/workers-ai/platform/pricing/",
++    embeddingModels: [
++      {
++        modelName: "@cf/google/embeddinggemma-2",
++        modelDim: 768,
++        normalize: false,
++        queryPrefix: "",
++        passagePrefix: "",
++        descriptionKey: "modelDescriptions.embeddinggemma2",
++      },
++    ],
++  },
+ ];
+ 
+ export const SELF_HOSTED_PROVIDERS: EmbeddingProvider[] = [
+diff --git a/web/src/lib/searchSettings/index.test.ts b/web/src/lib/searchSettings/index.test.ts
+index c3fba22..552ebf7 100644
+--- a/web/src/lib/searchSettings/index.test.ts
++++ b/web/src/lib/searchSettings/index.test.ts
+@@ -86,7 +86,7 @@ describe("visibleEmbeddingProviders", () => {
+     ]);
+   });
+ 
+-  it("keeps the bring-your-own groups, which have no registry models", () => {
++  it("keeps the cloud groups in registry order", () => {
+     expect(
+       visibleEmbeddingProviders(LEGACY_ONLY_VOYAGE, GRANITE).map(
+         (p) => p.providerName
+@@ -99,6 +99,7 @@ describe("visibleEmbeddingProviders", () => {
+       EmbeddingProviderName.AZURE,
+       EmbeddingProviderName.BIFROST,
+       EmbeddingProviderName.OPENAI_COMPATIBLE,
++      EmbeddingProviderName.CLOUDFLARE,
+     ]);
+   });
+ 
+diff --git a/web/src/lib/searchSettings/types.ts b/web/src/lib/searchSettings/types.ts
+index 7092259..8c0aa41 100644
+--- a/web/src/lib/searchSettings/types.ts
++++ b/web/src/lib/searchSettings/types.ts
+@@ -22,6 +22,7 @@ export enum EmbeddingProviderName {
+   AZURE = "azure",
+   BIFROST = "bifrost",
+   OPENAI_COMPATIBLE = "openai_compatible",
++  CLOUDFLARE = "cloudflare",
+ 
+   // Self-hosted display groups. Frontend-only: the backend stores
+   // provider_type=null for every self-hosted model, so these values are never
+diff --git a/web/src/views/admin/IndexSettingsPage/cloudflareModal.test.tsx b/web/src/views/admin/IndexSettingsPage/cloudflareModal.test.tsx
+new file mode 100644
+index 0000000..c125502
+--- /dev/null
++++ b/web/src/views/admin/IndexSettingsPage/cloudflareModal.test.tsx
+@@ -0,0 +1,95 @@
++/**
++ * @jest-environment jsdom
++ */
++
++import { render, screen, setupUser, waitFor } from "@tests/setup/test-utils";
++import { findProvider } from "@/lib/searchSettings";
++import { connectEmbeddingProvider } from "@/lib/searchSettings/svc";
++import { EmbeddingProviderName } from "@/lib/searchSettings/types";
++import { ProviderCredentialsModal } from "@/views/admin/IndexSettingsPage/modals";
++
++jest.mock("@/lib/settings/hooks", () => ({
++  useSettings: () => ({ appName: "Cognirva", hooks_enabled: false }),
++}));
++
++jest.mock("@/lib/searchSettings/svc", () => ({
++  connectEmbeddingProvider: jest.fn(),
++  testEmbedding: jest.fn(),
++}));
++
++const connect = jest.mocked(connectEmbeddingProvider);
++const provider = findProvider(EmbeddingProviderName.CLOUDFLARE);
++
++beforeEach(() => {
++  connect.mockReset();
++  connect.mockResolvedValue(768);
++});
++
++it("blocks submit until the account id is 32 lowercase hex characters", async () => {
++  const user = setupUser();
++  render(<ProviderCredentialsModal provider={provider} onSubmit={jest.fn()} />);
++
++  const account = screen.getByRole("textbox", { name: /account id/i });
++  await user.type(account, "ABC");
++  await user.type(screen.getByLabelText(/api key/i), "cf-token");
++
++  expect(screen.getByRole("button", { name: "Connect" })).toBeDisabled();
++  expect(connect).not.toHaveBeenCalled();
++
++  await user.clear(account);
++  await user.type(account, "023e105f4ecef8ad9ca31a8372d0c353");
++
++  const submit = screen.getByRole("button", { name: "Connect" });
++  await waitFor(() => expect(submit).toBeEnabled());
++  await user.click(submit);
++
++  await waitFor(() =>
++    expect(connect).toHaveBeenCalledWith(
++      expect.objectContaining({
++        providerType: EmbeddingProviderName.CLOUDFLARE,
++        apiUrl:
++          "https://api.cloudflare.com/client/v4/accounts/023e105f4ecef8ad9ca31a8372d0c353/ai",
++        modelName: "@cf/google/embeddinggemma-2",
++        apiKey: "cf-token",
++        alwaysTest: true,
++      })
++    )
++  );
++});
++
++it("keeps a stored custom base URL on edit", async () => {
++  const user = setupUser();
++  const customUrl =
++    "https://proxy.internal/client/v4/accounts/023e105f4ecef8ad9ca31a8372d0c353/ai";
++  render(
++    <ProviderCredentialsModal
++      provider={provider}
++      existingCredentials={{
++        provider_type: EmbeddingProviderName.CLOUDFLARE,
++        api_key: "cf-t****oken",
++        api_url: customUrl,
++        api_version: null,
++        deployment_name: null,
++      }}
++      onSubmit={jest.fn()}
++    />
++  );
++
++  expect(screen.queryByRole("textbox", { name: /account id/i })).toBeNull();
++  expect(screen.getByRole("textbox", { name: /api base url/i })).toHaveValue(
++    customUrl
++  );
++
++  await user.type(screen.getByLabelText(/api key/i), "cf-new-token");
++  await user.click(screen.getByRole("button", { name: "Update" }));
++
++  await waitFor(() =>
++    expect(connect).toHaveBeenCalledWith(
++      expect.objectContaining({
++        apiUrl: customUrl,
++        apiKey: "cf-new-token",
++        alwaysTest: true,
++      })
++    )
++  );
++});
+diff --git a/web/src/views/admin/IndexSettingsPage/modals.tsx b/web/src/views/admin/IndexSettingsPage/modals.tsx
+index ad4925b..a81ec7b 100644
+--- a/web/src/views/admin/IndexSettingsPage/modals.tsx
++++ b/web/src/views/admin/IndexSettingsPage/modals.tsx
+@@ -20,6 +20,11 @@ import {
+   type VertexEmbeddingConfig,
+ } from "@/lib/searchSettings/types";
+ import { defaultTestModelName } from "@/lib/searchSettings";
++import {
++  cloudflareBaseUrl,
++  isCloudflareAccountId,
++  parseCloudflareAccountId,
++} from "@/lib/searchSettings/cloudflare";
+ import {
+   connectEmbeddingProvider,
+   testEmbedding,
+@@ -228,6 +233,108 @@ function StandardProviderModal({
+   );
+ }
+ 
++// ---------------------------------------------------------------------------
++// Cloudflare Workers AI
++// ---------------------------------------------------------------------------
++
++interface CloudflareFormValues {
++  accountId: string;
++  apiUrl: string;
++  apiKey: string;
++}
++
++function CloudflareProviderModal({
++  provider,
++  existingCredentials,
++  existingModel,
++  onSubmit,
++}: ProviderModalProps) {
++  const t = useTranslations("admin.indexSettings");
++  const { appName } = useSettings();
++  const isEditing = !!existingCredentials;
++  const maskedApiKey = existingCredentials?.api_key ?? "";
++  const storedUrl = existingCredentials?.api_url ?? "";
++  const storedAccountId = parseCloudflareAccountId(storedUrl);
++  // A stored AI Gateway URL has no account-id shape. Keep it editable instead
++  // of rewriting it to api.cloudflare.com.
++  const usesRawUrl = storedUrl !== "" && storedAccountId === null;
++
++  const schema = Yup.object({
++    accountId: usesRawUrl
++      ? Yup.string()
++      : Yup.string()
++          .trim()
++          .required(t("validation.cloudflareAccountIdRequired"))
++          .test(
++            "account-id",
++            t("validation.cloudflareAccountIdInvalid"),
++            (value) => isCloudflareAccountId(value ?? "")
++          ),
++    apiUrl: usesRawUrl
++      ? Yup.string()
++          .trim()
++          .required(t("validation.apiBaseUrlRequired"))
++          .test("https-url", t("validation.httpsUrlRequired"), isHttpsUrl)
++      : Yup.string(),
++    apiKey: isEditing
++      ? Yup.string().trim()
++      : Yup.string().trim().required(t("validation.apiKeyRequired")),
++  });
++
++  const initialValues: CloudflareFormValues = {
++    accountId: storedAccountId ?? "",
++    apiUrl: usesRawUrl ? storedUrl : "",
++    apiKey: maskedApiKey,
++  };
++
++  return (
++    <Formik<CloudflareFormValues>
++      initialValues={initialValues}
++      validationSchema={schema}
++      validateOnMount
++      onSubmit={async (values) => {
++        const apiKey =
++          values.apiKey === maskedApiKey ? null : values.apiKey || null;
++        const apiUrl = usesRawUrl
++          ? values.apiUrl.trim()
++          : cloudflareBaseUrl(values.accountId.trim());
++        if (
++          await testAndSaveProviderCredentials({
++            provider,
++            apiKey,
++            apiUrl,
++            modelName:
++              existingModel?.modelName ??
++              defaultTestModelName(provider.providerName),
++            unknownErrorMessage: t("toasts.unknownError"),
++            alwaysTest: true,
++          })
++        ) {
++          onSubmit();
++        }
++      }}
++    >
++      <ModalShell provider={provider} isEditing={isEditing}>
++        {usesRawUrl ? (
++          <ApiUrlField
++            title={t("openaiCompatible.apiUrl.title")}
++            placeholder={t("placeholders.apiUrl")}
++            subDescription={t("cloudflare.apiUrl.description", { appName })}
++          />
++        ) : (
++          <TextField
++            name="accountId"
++            title={t("cloudflare.accountId.title")}
++            subDescription={t("cloudflare.accountId.description", { appName })}
++            placeholder={t("cloudflare.accountId.placeholder")}
++          />
++        )}
++        <ApiKeyField provider={provider} />
++      </ModalShell>
++    </Formik>
++  );
++}
++
+ // ---------------------------------------------------------------------------
+ // Google
+ // ---------------------------------------------------------------------------
+@@ -724,6 +831,11 @@ function isHttpUrl(value: string | undefined): boolean {
+   }
+ }
+ 
++function isHttpsUrl(value: string | undefined): boolean {
++  if (!value || !isHttpUrl(value)) return false;
++  return new URL(value.trim()).protocol === "https:";
++}
++
+ interface BifrostFormValues {
+   apiUrl: string;
+   apiKey: string;
+@@ -872,6 +984,8 @@ export function ProviderCredentialsModal(props: ProviderModalProps) {
+       return <OpenAICompatibleProviderModal {...props} />;
+     case EmbeddingProviderName.BIFROST:
+       return <BifrostProviderModal {...props} />;
++    case EmbeddingProviderName.CLOUDFLARE:
++      return <CloudflareProviderModal {...props} />;
+     case EmbeddingProviderName.CUSTOM:
+       return <CustomSelfHostedModal {...props} />;
+     default:

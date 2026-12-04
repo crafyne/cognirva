@@ -1,0 +1,13 @@
+diff --git a/web/src/sections/chat/ChatUI.tsx b/web/src/sections/chat/ChatUI.tsx
+index d1117f2..7de4129 100644
+--- a/web/src/sections/chat/ChatUI.tsx
++++ b/web/src/sections/chat/ChatUI.tsx
+@@ -479,7 +479,7 @@ const ChatUI = React.memo(
+                 gap={12}
+                 className={cn(
+                   latest &&
+-                    "min-h-[calc(100cqh-3rem-var(--app-composer-height,0px))]"
++                    "md:min-h-[calc(100cqh-3rem-var(--app-composer-height,0px))]"
+                 )}
+               >
+                 {messages

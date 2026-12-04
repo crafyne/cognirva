@@ -1,0 +1,691 @@
+diff --git a/backend/onyx/access/access.py b/backend/onyx/access/access.py
+index 8e137fc..9bb273b 100644
+--- a/backend/onyx/access/access.py
++++ b/backend/onyx/access/access.py
+@@ -338,14 +338,30 @@ def _user_can_access_connector_file(
+     if not document_ids:
+         return False
+ 
++    return bool(get_accessible_document_ids(document_ids, user, db_session))
++
++
++def get_accessible_document_ids(
++    document_ids: list[str], user: User, db_session: Session
++) -> set[str]:
++    """The subset of `document_ids` that `user` may read at retrieval time.
++
++    Mirrors the search ACL and the query-time cc-pair rule, so callers that
++    replay saved documents (shared chats, citations) make the same decision
++    as retrieval. Missing documents are denied.
++    """
++    if not document_ids:
++        return set()
++
+     user_acl = get_acl_for_user(user, db_session)
+     doc_access = get_access_for_documents(document_ids, db_session)
+     if get_cc_pair_access_mode(db_session) != CCPairAccessMode.ENFORCE:
+         if not has_guarded_cc_pairs(db_session):
+-            return any(
+-                not user_acl.isdisjoint(access.to_acl())
+-                for access in doc_access.values()
+-            )
++            return {
++                document_id
++                for document_id, access in doc_access.items()
++                if not user_acl.isdisjoint(access.to_acl())
++            }
+         # The old ACL rule, without guarded pairs that grant the user nothing
+         # (see the OpenSearch restricted cc-pair guard).
+         access_sets = get_cc_pair_access_sets_for_user(db_session, user)
+@@ -353,6 +369,7 @@ def _user_can_access_connector_file(
+             access_sets.open_cc_pair_ids | access_sets.acl_cc_pair_ids
+         )
+         doc_id_to_cc_pair_ids = get_cc_pair_ids_for_documents(db_session, document_ids)
++        allowed = set()
+         for document_id, access in doc_access.items():
+             cc_pair_ids = set(doc_id_to_cc_pair_ids.get(document_id, []))
+             if not access_sets.hidden_restricted_cc_pair_ids.isdisjoint(
+@@ -360,8 +377,8 @@ def _user_can_access_connector_file(
+             ) and granting_cc_pair_ids.isdisjoint(cc_pair_ids):
+                 continue
+             if not user_acl.isdisjoint(access.to_acl()):
+-                return True
+-        return False
++                allowed.add(document_id)
++        return allowed
+ 
+     # The query-time cc-pair rule of the OpenSearch filter, applied in Python.
+     access_sets = get_cc_pair_access_sets_for_user(db_session, user)
+@@ -371,16 +388,18 @@ def _user_can_access_connector_file(
+         for entry in user_acl
+         if entry.startswith((USER_EMAIL_ACL_PREFIX, EXTERNAL_GROUP_ACL_PREFIX))
+     }
++    allowed = set()
+     for document_id, access in doc_access.items():
+         cc_pair_ids = set(doc_id_to_cc_pair_ids.get(document_id, []))
+         if not cc_pair_ids:
+             if not user_acl.isdisjoint(access.to_acl()):
+-                return True
++                allowed.add(document_id)
+             continue
+         if not access_sets.open_cc_pair_ids.isdisjoint(cc_pair_ids):
+-            return True
++            allowed.add(document_id)
++            continue
+         if not access_sets.acl_cc_pair_ids.isdisjoint(cc_pair_ids) and (
+             access.is_public or not user_acl_without_groups.isdisjoint(access.to_acl())
+         ):
+-            return True
+-    return False
++            allowed.add(document_id)
++    return allowed
+diff --git a/backend/onyx/server/query_and_chat/chat_backend.py b/backend/onyx/server/query_and_chat/chat_backend.py
+index d714b52..36404b3 100644
+--- a/backend/onyx/server/query_and_chat/chat_backend.py
++++ b/backend/onyx/server/query_and_chat/chat_backend.py
+@@ -1,10 +1,10 @@
+ import datetime
+ import posixpath
+ import time
+-from collections.abc import Generator
++from collections.abc import Generator, Sequence
+ from concurrent.futures import Future
+ from datetime import timedelta
+-from typing import Annotated, Literal
++from typing import Annotated, Any, Literal
+ from uuid import UUID
+ 
+ from fastapi import (
+@@ -19,7 +19,11 @@ from fastapi.responses import JSONResponse, StreamingResponse
+ from pydantic import BaseModel
+ from sqlalchemy.orm import Session
+ 
+-from onyx.access.access import user_can_access_chat_file
++from onyx.access.access import (
++    get_access_for_documents,
++    get_accessible_document_ids,
++    user_can_access_chat_file,
++)
+ from onyx.agents.models import MessageDelivery, RunFailureKind, RunStatus
+ from onyx.auth.api_key import get_hashed_api_key_from_request
+ from onyx.auth.pat import get_hashed_pat_from_request
+@@ -155,6 +159,7 @@ from onyx.db.incognito import (
+     mark_incognito_user_files_deleting,
+ )
+ from onyx.db.models import (
++    ChatMessage,
+     ChatSessionSharedStatus,
+     FileRecord,
+     Persona,
+@@ -210,6 +215,7 @@ from onyx.server.query_and_chat.models import (
+     ChatArtifactAccess,
+     ChatArtifactFile,
+     ChatFeedbackRequest,
++    ChatMessageDetail,
+     ChatMessageIdentifier,
+     ChatQuestionAnswersRequest,
+     ChatRenameRequest,
+@@ -242,6 +248,7 @@ from onyx.server.query_and_chat.session_loading import (
+     translate_assistant_message_to_packets,
+ )
+ from onyx.server.query_and_chat.streaming_models import (
++    CitationInfo,
+     Packet,
+     StreamCursor,
+     UserMessagePacket,
+@@ -270,6 +277,150 @@ MAX_CHAT_SESSION_PAGE_SIZE = 200
+ 
+ router = APIRouter(prefix="/chat")
+ 
++# Packet payloads that carry source documents. All are lists of `SearchDoc`,
++# so a shared view can drop the documents the viewer cannot read.
++_PACKET_DOCUMENT_FIELDS = ("final_documents", "documents", "cited_docs")
++
++
++def _chat_session_cited_document_ids(messages: Sequence[ChatMessage]) -> set[str]:
++    """Documents cited by a session's answers, excluding public internet results.
++
++    Uncited retrieval results stay out of the share decision: an admin search
++    can surface a restricted document without the answer using it, and the
++    shared read path filters those results per viewer.
++    """
++    document_ids: set[str] = set()
++    for message in messages:
++        if not message.citations:
++            continue
++        document_id_by_db_id = {
++            doc.id: doc.document_id
++            for doc in message.search_docs
++            if not doc.is_internet
++        }
++        document_ids.update(
++            document_id
++            for db_doc_id in message.citations.values()
++            if (document_id := document_id_by_db_id.get(db_doc_id))
++        )
++    return document_ids
++
++
++def _check_public_share_sources(
++    chat_session_id: UUID,
++    db_session: Session,
++) -> None:
++    """Refuse a public share when the chat cites a source that is not public.
++
++    A shared view is readable without the owner's document permissions, so
++    every cited source must already be public. Internet results are public by
++    nature and are skipped.
++    """
++    messages = get_chat_messages_by_session(
++        chat_session_id=chat_session_id,
++        user_id=None,
++        db_session=db_session,
++        skip_permission_check=True,
++        prefetch_message_details=True,
++    )
++    document_ids = _chat_session_cited_document_ids(messages)
++    if not document_ids:
++        return
++
++    access_by_document = get_access_for_documents(sorted(document_ids), db_session)
++    if any(not access.is_public for access in access_by_document.values()):
++        raise OnyxError(
++            OnyxErrorCode.BAD_REQUEST,
++            "This chat cites non-public sources and cannot be shared publicly.",
++        )
++
++
++def _packet_documents(packet: Packet) -> list[Any]:
++    obj = packet.obj
++    return [
++        doc
++        for field in _PACKET_DOCUMENT_FIELDS
++        for doc in (getattr(obj, field, None) or [])
++    ]
++
++
++def _filter_packet_documents(packet: Packet, allowed: set[str]) -> Packet | None:
++    obj = packet.obj
++    if isinstance(obj, CitationInfo):
++        return packet if obj.document_id in allowed else None
++
++    updates = {
++        field: [
++            doc for doc in getattr(obj, field, None) or [] if doc.document_id in allowed
++        ]
++        for field in _PACKET_DOCUMENT_FIELDS
++        if isinstance(getattr(obj, field, None), list)
++    }
++    if not updates:
++        return packet
++    return packet.model_copy(update={"obj": obj.model_copy(update=updates)})
++
++
++def _filter_shared_chat_documents(
++    details: list[ChatMessageDetail],
++    packet_lists: list[list[Packet]],
++    viewer: User,
++    db_session: Session,
++) -> tuple[list[ChatMessageDetail], list[list[Packet]]]:
++    """Drop sources the shared-chat viewer cannot read.
++
++    The share gate blocks chats with non-public sources, but ACLs can change
++    after a link is shared. Filtering on read is the enforcement point for
++    context docs, citations, and replayed source packets.
++    """
++    document_ids: set[str] = set()
++    internet_ids: set[str] = set()
++    for detail in details:
++        for doc in detail.context_docs or ():
++            (internet_ids if doc.is_internet else document_ids).add(doc.document_id)
++        document_ids.update((detail.citations or {}).values())
++    for packets in packet_lists:
++        for packet in packets:
++            for doc in _packet_documents(packet):
++                (internet_ids if doc.is_internet else document_ids).add(doc.document_id)
++            if isinstance(packet.obj, CitationInfo):
++                document_ids.add(packet.obj.document_id)
++
++    document_ids -= internet_ids
++    allowed = (
++        get_accessible_document_ids(sorted(document_ids), viewer, db_session)
++        | internet_ids
++    )
++
++    filtered_details = []
++    for detail in details:
++        context_docs = detail.context_docs
++        if context_docs is not None:
++            context_docs = [doc for doc in context_docs if doc.document_id in allowed]
++        citations = detail.citations
++        if citations is not None:
++            citations = {
++                number: document_id
++                for number, document_id in citations.items()
++                if document_id in allowed
++            } or None
++        filtered_details.append(
++            detail.model_copy(
++                update={"context_docs": context_docs, "citations": citations}
++            )
++        )
++
++    filtered_packets: list[list[Packet]] = []
++    for packets in packet_lists:
++        filtered = []
++        for packet in packets:
++            filtered_packet = _filter_packet_documents(packet, allowed)
++            if filtered_packet is not None:
++                filtered.append(filtered_packet)
++        filtered_packets.append(filtered)
++
++    return filtered_details, filtered_packets
++
+ 
+ def _get_available_tokens_for_persona(
+     persona: Persona,
+@@ -647,6 +798,11 @@ def get_chat_session(
+             for packets in replay_packet_lists
+         ]
+ 
++    if is_shared and (user_id is None or chat_session.user_id != user_id):
++        chat_message_details, replay_packet_lists = _filter_shared_chat_documents(
++            chat_message_details, replay_packet_lists, user, db_session
++        )
++
+     return ChatSessionDetailResponse(
+         chat_session_id=session_id,
+         description=chat_session.description,
+@@ -772,6 +928,15 @@ def patch_chat_session(
+     db_session: Session = Depends(get_session),
+ ) -> None:
+     user_id = user.id
++    if chat_session_update_req.sharing_status == ChatSessionSharedStatus.PUBLIC:
++        # Check ownership first so a non-owner cannot probe the chat's sources
++        # through this error instead of the usual access denial.
++        get_chat_session_by_id(
++            chat_session_id=session_id,
++            user_id=user_id,
++            db_session=db_session,
++        )
++        _check_public_share_sources(session_id, db_session)
+     update_chat_session(
+         db_session=db_session,
+         user_id=user_id,
+diff --git a/backend/tests/unit/onyx/access/test_accessible_document_ids.py b/backend/tests/unit/onyx/access/test_accessible_document_ids.py
+new file mode 100644
+index 0000000..6e0af4b
+--- /dev/null
++++ b/backend/tests/unit/onyx/access/test_accessible_document_ids.py
+@@ -0,0 +1,121 @@
++"""The document subset used by shared-chat filtering.
++
++The helper must make the same decision as retrieval: public documents for
++anonymous users, matching ACL entries for signed-in users, and nothing for a
++document that is not in the access tables.
++"""
++
++from types import SimpleNamespace
++from typing import cast
++
++from sqlalchemy.orm import Session
++
++from onyx.access import access
++from onyx.access.models import DocumentAccess
++from onyx.access.utils import prefix_user_email
++from onyx.configs.constants import PUBLIC_DOC_PAT
++from onyx.db.models import User
++
++
++def _user(email: str, *, anonymous: bool = False) -> User:
++    return cast(
++        User,
++        SimpleNamespace(
++            email=email,
++            prior_emails=[],
++            is_anonymous=anonymous,
++        ),
++    )
++
++
++def _public() -> DocumentAccess:
++    return DocumentAccess.build(
++        user_emails=[],
++        user_groups=[],
++        external_user_emails=[],
++        external_user_group_ids=[],
++        is_public=True,
++    )
++
++
++def _private(*emails: str) -> DocumentAccess:
++    return DocumentAccess.build(
++        user_emails=list(emails),
++        user_groups=[],
++        external_user_emails=[],
++        external_user_group_ids=[],
++        is_public=False,
++    )
++
++
++def _patch_access(
++    monkeypatch,
++    user: User,
++    documents: dict[str, DocumentAccess],
++) -> None:
++    user_acl = (
++        {PUBLIC_DOC_PAT}
++        if user.is_anonymous
++        else {prefix_user_email(user.email), PUBLIC_DOC_PAT}
++    )
++    monkeypatch.setattr(access, "get_acl_for_user", lambda *_: user_acl)
++    monkeypatch.setattr(
++        access, "get_access_for_documents", lambda _document_ids, _: documents
++    )
++    monkeypatch.setattr(access, "get_cc_pair_access_mode", lambda _: None)
++    monkeypatch.setattr(access, "has_guarded_cc_pairs", lambda _: False)
++
++
++def test_anonymous_viewer_gets_only_public_documents(monkeypatch) -> None:
++    user = _user("member@example.com", anonymous=True)
++    _patch_access(
++        monkeypatch,
++        user,
++        {"public": _public(), "private": _private("member@example.com")},
++    )
++
++    allowed = access.get_accessible_document_ids(
++        ["public", "private"], user, cast(Session, None)
++    )
++
++    assert allowed == {"public"}
++
++
++def test_signed_in_viewer_gets_matching_documents(monkeypatch) -> None:
++    user = _user("member@example.com")
++    _patch_access(
++        monkeypatch,
++        user,
++        {
++            "public": _public(),
++            "member": _private("member@example.com"),
++            "admin": _private("admin@example.com"),
++        },
++    )
++
++    allowed = access.get_accessible_document_ids(
++        ["public", "member", "admin"], user, cast(Session, None)
++    )
++
++    assert allowed == {"public", "member"}
++
++
++def test_missing_document_is_denied(monkeypatch) -> None:
++    user = _user("member@example.com")
++    _patch_access(
++        monkeypatch,
++        user,
++        {
++            "missing": DocumentAccess.build(
++                user_emails=[],
++                user_groups=[],
++                external_user_emails=[],
++                external_user_group_ids=[],
++                is_public=False,
++            )
++        },
++    )
++
++    allowed = access.get_accessible_document_ids(["missing"], user, cast(Session, None))
++
++    assert allowed == set()
+diff --git a/backend/tests/unit/onyx/server/query_and_chat/test_shared_chat_sources.py b/backend/tests/unit/onyx/server/query_and_chat/test_shared_chat_sources.py
+new file mode 100644
+index 0000000..71d993d
+--- /dev/null
++++ b/backend/tests/unit/onyx/server/query_and_chat/test_shared_chat_sources.py
+@@ -0,0 +1,244 @@
++"""Shared chats must only replay sources the viewer can read.
++
++The public-share gate refuses a chat that cites a non-public document. ACLs can
++still change after a link is shared, so the shared read path filters context
++docs, citations, and replayed source packets against the viewer's access.
++"""
++
++from datetime import datetime, timezone
++from types import SimpleNamespace
++from typing import cast
++from uuid import uuid4
++
++import pytest
++from sqlalchemy.orm import Session
++
++from onyx.access.models import DocumentAccess
++from onyx.configs.constants import DocumentSource, MessageType
++from onyx.context.search.models import SavedSearchDoc, SearchDoc
++from onyx.db.models import ChatMessage, User
++from onyx.error_handling.error_codes import OnyxErrorCode
++from onyx.error_handling.exceptions import OnyxError
++from onyx.server.query_and_chat import chat_backend
++from onyx.server.query_and_chat.models import ChatMessageDetail
++from onyx.server.query_and_chat.placement import Placement
++from onyx.server.query_and_chat.streaming_models import (
++    AgentResponseStart,
++    CitationInfo,
++    Packet,
++    SearchToolDocumentsDelta,
++)
++
++
++def _saved_doc(document_id: str, *, internet: bool = False) -> SavedSearchDoc:
++    return SavedSearchDoc(
++        db_doc_id=1,
++        document_id=document_id,
++        chunk_ind=0,
++        semantic_identifier=f"{document_id}.md",
++        link=None,
++        blurb="synthetic",
++        source_type=DocumentSource.WEB if internet else DocumentSource.FILE,
++        boost=0,
++        hidden=False,
++        metadata={},
++        match_highlights=[],
++        is_internet=internet,
++    )
++
++
++def _search_doc(document_id: str, *, internet: bool = False) -> SearchDoc:
++    return SearchDoc(
++        document_id=document_id,
++        chunk_ind=0,
++        semantic_identifier=f"{document_id}.md",
++        link=None,
++        blurb="synthetic",
++        source_type=DocumentSource.WEB if internet else DocumentSource.FILE,
++        boost=0,
++        hidden=False,
++        metadata={},
++        match_highlights=[],
++        is_internet=internet,
++    )
++
++
++def _detail(
++    context_docs: list[SavedSearchDoc],
++    citations: dict[int, str],
++) -> ChatMessageDetail:
++    return ChatMessageDetail(
++        message_id=1,
++        message="answer",
++        message_type=MessageType.ASSISTANT,
++        context_docs=context_docs,
++        citations=citations,
++        time_sent=datetime.now(timezone.utc),
++        files=[],
++        mentions=[],
++    )
++
++
++def _access(*, is_public: bool) -> DocumentAccess:
++    return DocumentAccess.build(
++        user_emails=[],
++        user_groups=[],
++        external_user_emails=[],
++        external_user_group_ids=[],
++        is_public=is_public,
++    )
++
++
++def test_shared_view_drops_restricted_docs_and_citations(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    public = _saved_doc("public")
++    private = _saved_doc("private")
++    internet = _saved_doc("https://example.com", internet=True)
++    detail = _detail(
++        [public, private, internet],
++        {1: "public", 2: "private", 3: internet.document_id},
++    )
++    packets = [
++        [
++            Packet(
++                placement=Placement(turn_index=0),
++                obj=AgentResponseStart(
++                    final_documents=[_search_doc("public"), _search_doc("private")]
++                ),
++            ),
++            Packet(
++                placement=Placement(turn_index=0),
++                obj=SearchToolDocumentsDelta(documents=[_search_doc("private")]),
++            ),
++            Packet(
++                placement=Placement(turn_index=0),
++                obj=CitationInfo(citation_number=1, document_id="public"),
++            ),
++            Packet(
++                placement=Placement(turn_index=0),
++                obj=CitationInfo(citation_number=2, document_id="private"),
++            ),
++        ]
++    ]
++
++    requested: list[str] = []
++
++    def _accessible(
++        document_ids: list[str], _viewer: User, _db_session: object
++    ) -> set[str]:
++        requested.extend(document_ids)
++        return {"public"}
++
++    monkeypatch.setattr(chat_backend, "get_accessible_document_ids", _accessible)
++
++    details, filtered_packets = chat_backend._filter_shared_chat_documents(
++        [detail], packets, cast(User, object()), cast(Session, None)
++    )
++
++    assert requested == ["private", "public"]
++    assert [doc.document_id for doc in details[0].context_docs or []] == [
++        "public",
++        internet.document_id,
++    ]
++    assert details[0].citations == {1: "public", 3: internet.document_id}
++
++    start = filtered_packets[0][0].obj
++    assert isinstance(start, AgentResponseStart)
++    assert [doc.document_id for doc in start.final_documents or []] == ["public"]
++
++    search = filtered_packets[0][1].obj
++    assert isinstance(search, SearchToolDocumentsDelta)
++    assert search.documents == []
++
++    citation_packets = [
++        packet.obj
++        for packet in filtered_packets[0]
++        if isinstance(packet.obj, CitationInfo)
++    ]
++    assert [
++        (citation.citation_number, citation.document_id)
++        for citation in citation_packets
++    ] == [(1, "public")]
++
++
++def test_public_share_with_a_private_source_is_refused(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    private = SimpleNamespace(id=1, document_id="private", is_internet=False)
++    message = SimpleNamespace(search_docs=[private], citations={1: 1}, tool_calls=[])
++
++    monkeypatch.setattr(
++        chat_backend,
++        "get_chat_messages_by_session",
++        lambda **_kwargs: [message],
++    )
++    monkeypatch.setattr(
++        chat_backend,
++        "get_access_for_documents",
++        lambda _document_ids, _db_session: {"private": _access(is_public=False)},
++    )
++
++    with pytest.raises(OnyxError) as error:
++        chat_backend._check_public_share_sources(uuid4(), cast(Session, None))
++
++    assert error.value.error_code is OnyxErrorCode.BAD_REQUEST
++
++
++def test_public_share_with_only_public_sources_is_allowed(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    public = SimpleNamespace(id=1, document_id="public", is_internet=False)
++    internet = SimpleNamespace(
++        id=2, document_id="https://example.com", is_internet=True
++    )
++    tool_call = SimpleNamespace(search_docs=[public, internet])
++    message = SimpleNamespace(
++        search_docs=[public, internet],
++        citations={1: 1, 2: 2},
++        tool_calls=[tool_call],
++    )
++
++    seen: list[str] = []
++
++    def _access_for(
++        document_ids: list[str], _db_session: object
++    ) -> dict[str, DocumentAccess]:
++        seen.extend(document_ids)
++        return {"public": _access(is_public=True)}
++
++    monkeypatch.setattr(
++        chat_backend,
++        "get_chat_messages_by_session",
++        lambda **_kwargs: [message],
++    )
++    monkeypatch.setattr(chat_backend, "get_access_for_documents", _access_for)
++
++    chat_backend._check_public_share_sources(uuid4(), cast(Session, None))
++
++    assert seen == ["public"]
++
++
++def test_share_gate_checks_only_cited_documents() -> None:
++    message = cast(
++        ChatMessage,
++        SimpleNamespace(
++            search_docs=[
++                SimpleNamespace(id=1, document_id="cited", is_internet=False),
++                SimpleNamespace(id=2, document_id="uncited", is_internet=False),
++                SimpleNamespace(
++                    id=3, document_id="https://example.com", is_internet=True
++                ),
++            ],
++            citations={1: 1, 2: 3},
++            tool_calls=[
++                SimpleNamespace(
++                    search_docs=[
++                        SimpleNamespace(document_id="tool-only", is_internet=False)
++                    ]
++                )
++            ],
++        ),
++    )
++
++    assert chat_backend._chat_session_cited_document_ids([message]) == {"cited"}

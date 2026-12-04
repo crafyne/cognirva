@@ -1,0 +1,230 @@
+diff --git a/web/src/app/layout.tsx b/web/src/app/layout.tsx
+index d01e1bd..e6111ea 100644
+--- a/web/src/app/layout.tsx
++++ b/web/src/app/layout.tsx
+@@ -30,12 +30,16 @@ import SWRConfigProvider from "@/providers/SWRConfigProvider";
+ import { NextIntlClientProvider } from "next-intl";
+ import OpalStringsBridge from "@/i18n/OpalStringsBridge";
+ import TimeZoneSync from "@/i18n/TimeZoneSync";
+-import { TIMEZONE_COOKIE_NAME, readTimeZoneCookie } from "@/i18n/timeZone";
++import {
++  TIMEZONE_COOKIE_NAME,
++  isValidTimeZone,
++  readTimeZoneCookie,
++} from "@/i18n/timeZone";
++import { getWorkspaceSettings } from "@/i18n/workspaceSettings";
+ import { getLocale, getMessages } from "next-intl/server";
+ import { DirectionProvider } from "@radix-ui/react-direction";
+ import { cookies } from "next/headers";
+ import { htmlDirForLocale, messageLocale, type HtmlDir } from "@/i18n/config";
+-import { fetchStandardSettingsSS } from "@/lib/settings/svcSS";
+ import {
+   APPEARANCE_COOKIE_NAME,
+   appearanceAttributes,
+@@ -146,10 +150,12 @@ export default async function Layout({ children }: LayoutProps) {
+   const appearance = parseAppearanceCookie(
+     cookieStore.get(APPEARANCE_COOKIE_NAME)?.value
+   );
+-  const workspaceSettings = await fetchStandardSettingsSS().catch(() => null);
++  const cookieTimeZone = cookieStore.get(TIMEZONE_COOKIE_NAME)?.value;
++  const workspaceSettings = isValidTimeZone(cookieTimeZone)
++    ? null
++    : await getWorkspaceSettings();
+   const timeZone = readTimeZoneCookie(
+-    cookieStore.get(TIMEZONE_COOKIE_NAME)?.value ??
+-      workspaceSettings?.default_timezone
++    cookieTimeZone ?? workspaceSettings?.default_timezone
+   );
+ 
+   let dir: HtmlDir = htmlDirForLocale(language);
+diff --git a/web/src/i18n/request.ts b/web/src/i18n/request.ts
+index b1e04c4..7c85ebd 100644
+--- a/web/src/i18n/request.ts
++++ b/web/src/i18n/request.ts
+@@ -8,10 +8,14 @@ import {
+   runtimeLocale,
+   type Locale,
+ } from "@/i18n/config";
+-import { TIMEZONE_COOKIE_NAME, readTimeZoneCookie } from "@/i18n/timeZone";
++import {
++  TIMEZONE_COOKIE_NAME,
++  isValidTimeZone,
++  readTimeZoneCookie,
++} from "@/i18n/timeZone";
++import { getWorkspaceSettings } from "@/i18n/workspaceSettings";
+ import englishMessages from "@/i18n/messages/en.json";
+ import { getAuthTypeMetadataSS } from "@/lib/auth/svcSS";
+-import { fetchStandardSettingsSS } from "@/lib/settings/svcSS";
+ 
+ type MessageTree = { [key: string]: string | MessageTree };
+ 
+@@ -37,30 +41,28 @@ function withEnglishFallback(base: MessageTree, overlay: MessageTree) {
+ // objects of the same shape; the i18n catalog test enforces this.
+ const english = englishMessages as MessageTree;
+ 
+-// Only consulted without a usable locale cookie. Signed-out requests fall back
+-// to the public /auth/type when GET /settings is denied. Any failure means
+-// English.
+-async function workspaceDefaults(): Promise<{
+-  locale: Locale;
+-  timeZone?: string;
+-}> {
+-  const settings = await fetchStandardSettingsSS().catch(() => null);
+-  const language =
+-    settings?.default_language ??
+-    (await getAuthTypeMetadataSS().catch(() => null))?.defaultLanguage;
+-  return {
+-    locale: isSupportedLocale(language) ? language : DEFAULT_LOCALE,
+-    timeZone: settings?.default_timezone,
+-  };
+-}
+-
++// Read workspace settings only when the locale or timezone cookie needs a
++// fallback. Signed-out requests use the public /auth/type when GET /settings
++// is denied. Any failure means English.
+ export default getRequestConfig(async () => {
+   const cookieStore = await cookies();
+   const cookieLocale = cookieStore.get(LOCALE_COOKIE_NAME)?.value;
+-  const defaults = isSupportedLocale(cookieLocale)
+-    ? { locale: cookieLocale }
+-    : await workspaceDefaults();
+-  const locale = defaults.locale;
++  const cookieTimeZone = cookieStore.get(TIMEZONE_COOKIE_NAME)?.value;
++  const localeIsKnown = isSupportedLocale(cookieLocale);
++  const needsWorkspaceSettings =
++    !localeIsKnown || !isValidTimeZone(cookieTimeZone);
++  const settings = needsWorkspaceSettings ? await getWorkspaceSettings() : null;
++
++  const language =
++    settings?.default_language ??
++    (localeIsKnown
++      ? undefined
++      : (await getAuthTypeMetadataSS().catch(() => null))?.defaultLanguage);
++  const locale = localeIsKnown
++    ? cookieLocale
++    : isSupportedLocale(language)
++      ? language
++      : DEFAULT_LOCALE;
+ 
+   const messages =
+     locale === DEFAULT_LOCALE
+@@ -72,7 +74,7 @@ export default getRequestConfig(async () => {
+             .default as MessageTree
+         );
+   const timeZone = readTimeZoneCookie(
+-    cookieStore.get(TIMEZONE_COOKIE_NAME)?.value ?? defaults.timeZone
++    cookieTimeZone ?? settings?.default_timezone
+   );
+   return { locale: runtimeLocale(locale), messages, timeZone };
+ });
+diff --git a/web/src/i18n/workspaceSettings.ts b/web/src/i18n/workspaceSettings.ts
+new file mode 100644
+index 0000000..db2f92a
+--- /dev/null
++++ b/web/src/i18n/workspaceSettings.ts
+@@ -0,0 +1,7 @@
++import { cache } from "react";
++import { fetchStandardSettingsSS } from "@/lib/settings/svcSS";
++
++/** One workspace settings read per server request. */
++export const getWorkspaceSettings = cache(async () => {
++  return await fetchStandardSettingsSS().catch(() => null);
++});
+diff --git a/web/src/layouts/chromes/AdminSSChrome.tsx b/web/src/layouts/chromes/AdminSSChrome.tsx
+index 581e2fe..287344f 100644
+--- a/web/src/layouts/chromes/AdminSSChrome.tsx
++++ b/web/src/layouts/chromes/AdminSSChrome.tsx
+@@ -2,14 +2,13 @@ import { redirect } from "@opal/navigation";
+ import type { Route } from "next";
+ import { cookies } from "next/headers";
+ import { NextIntlClientProvider } from "next-intl";
+-import { getLocale, getMessages } from "next-intl/server";
+ import { requireAdminAuth } from "@/lib/auth/svcSS";
+-import { fetchStandardSettingsSS } from "@/lib/settings/svcSS";
+ import {
+   ADMIN_TIMEZONE_COOKIE_NAME,
+   ADMIN_TIMEZONE_UTC,
+   readTimeZoneCookie,
+ } from "@/i18n/timeZone";
++import { getWorkspaceSettings } from "@/i18n/workspaceSettings";
+ import AdminChrome from "@/layouts/chromes/AdminChrome";
+ 
+ export interface AdminSSChromeProps {
+@@ -28,30 +27,21 @@ export default async function AdminSSChrome({ children }: AdminSSChromeProps) {
+   // Admin pages use the workspace zone unless the admin explicitly picks UTC.
+   // The user cookie is intentionally ignored here, so two admins compare the
+   // same timeline without depending on their browsers.
+-  const [locale, messages, settings, cookieStore] = await Promise.all([
+-    getLocale(),
+-    getMessages(),
+-    fetchStandardSettingsSS().catch(() => null),
+-    cookies(),
+-  ]);
++  const cookieStore = await cookies();
+   const adminTimeZoneCookie = cookieStore.get(
+     ADMIN_TIMEZONE_COOKIE_NAME
+   )?.value;
+   const timeZone =
+     adminTimeZoneCookie === ADMIN_TIMEZONE_UTC
+       ? ADMIN_TIMEZONE_UTC
+-      : readTimeZoneCookie(settings?.default_timezone);
++      : readTimeZoneCookie((await getWorkspaceSettings())?.default_timezone);
+ 
+   // Seed the client gate so a cold deep-link doesn't self-redirect before /api/me loads.
+   return (
+     <AdminChrome
+       initialAdminCapabilities={authResult.user?.admin_capabilities ?? []}
+     >
+-      <NextIntlClientProvider
+-        locale={locale}
+-        messages={messages}
+-        timeZone={timeZone}
+-      >
++      <NextIntlClientProvider timeZone={timeZone}>
+         {children}
+       </NextIntlClientProvider>
+     </AdminChrome>
+diff --git a/web/src/views/admin/ChatPreferencesPage.tsx b/web/src/views/admin/ChatPreferencesPage.tsx
+index bfa6d90..a0c18ac 100644
+--- a/web/src/views/admin/ChatPreferencesPage.tsx
++++ b/web/src/views/admin/ChatPreferencesPage.tsx
+@@ -305,17 +305,17 @@ function WorkspaceTimeZoneSettings({
+ 
+   useEffect(() => {
+     const prefix = `${ADMIN_TIMEZONE_COOKIE_NAME}=`;
++    const match = document.cookie
++      .split("; ")
++      .find((cookie) => cookie.startsWith(prefix));
+     setAdminUtc(
+-      document.cookie
+-        .split("; ")
+-        .some(
+-          (cookie) =>
+-            cookie.startsWith(prefix) && cookie.endsWith(ADMIN_TIMEZONE_UTC)
+-        )
++      match !== undefined &&
++        decodeURIComponent(match.slice(prefix.length)) === ADMIN_TIMEZONE_UTC
+     );
+   }, []);
+ 
+   function setAdminTimeDisplay(value: string) {
++    if (!value) return;
+     const utc = value === ADMIN_TIMEZONE_UTC;
+     if (utc) {
+       document.cookie = `${ADMIN_TIMEZONE_COOKIE_NAME}=${ADMIN_TIMEZONE_UTC}; path=/; max-age=31536000; SameSite=Lax`;
+@@ -337,6 +337,7 @@ function WorkspaceTimeZoneSettings({
+         <InputSingleComboBox
+           value={workspaceTimeZone}
+           onValueChange={(value) => {
++            if (!value || value === workspaceTimeZone) return;
+             void saveSettings({ default_timezone: value });
+           }}
+           options={timeZones.map((timeZone) => ({
+@@ -355,6 +356,7 @@ function WorkspaceTimeZoneSettings({
+       >
+         <InputSingleSelect
+           value={adminUtc ? ADMIN_TIMEZONE_UTC : "workspace"}
++          defaultOption="workspace"
+           onValueChange={setAdminTimeDisplay}
+           options={[
+             {

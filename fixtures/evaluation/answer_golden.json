@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "model": "@cf/google/gemma-4-26b-a4b-it",
+  "corpus": [
+    "company-handbook.md",
+    "security-policy.md",
+    "product-guide.md",
+    "panduan-id.md",
+    "restricted-compensation.md"
+  ],
+  "cases": [
+    {
+      "id": "ANS-EN-01",
+      "role": "member",
+      "query": "How many annual leave days do employees get at Cendana Robotics?",
+      "expected_fact_groups": [["18"], ["working day", "working days"]],
+      "must_not_include": ["10 days", "20 days"],
+      "expected_sources": ["company-handbook.md", "panduan-id.md"],
+      "tags": ["leave", "en"]
+    },
+    {
+      "id": "ANS-ID-01",
+      "role": "member",
+      "query": "Berapa hari cuti tahunan karyawan Cendana Robotics?",
+      "expected_fact_groups": [["18"]],
+      "must_not_include": ["10 hari", "20 hari"],
+      "expected_sources": ["company-handbook.md", "panduan-id.md"],
+      "tags": ["leave", "id"]
+    },
+    {
+      "id": "ANS-EN-02",
+      "role": "member",
+      "query": "What is the hotel cap per night in Jakarta?",
+      "expected_fact_groups": [["1,200,000", "1200000"]],
+      "expected_sources": ["company-handbook.md"],
+      "tags": ["travel", "en"]
+    },
+    {
+      "id": "ANS-EN-03",
+      "role": "member",
+      "query": "How long are audit logs retained?",
+      "expected_fact_groups": [["400"]],
+      "expected_sources": ["security-policy.md"],
+      "tags": ["retention", "en"]
+    },
+    {
+      "id": "ANS-EN-04",
+      "role": "member",
+      "query": "How often are production roles reviewed?",
+      "expected_fact_groups": [["quarter"]],
+      "expected_sources": ["security-policy.md"],
+      "tags": ["access", "en"]
+    },
+    {
+      "id": "ANS-EN-05",
+      "role": "member",
+      "query": "How many robots can a Standard site run in Rimba?",
+      "expected_fact_groups": [["120"]],
+      "expected_sources": ["product-guide.md"],
+      "tags": ["limits", "en"]
+    },
+    {
+      "id": "ANS-EN-06",
+      "role": "member",
+      "query": "What is the task events per day limit for the Enterprise plan?",
+      "expected_fact_groups": [["20,000,000", "20000000"]],
+      "expected_sources": ["product-guide.md"],
+      "tags": ["limits", "en"]
+    },
+    {
+      "id": "ANS-EN-07",
+      "role": "member",
+      "query": "What is the severity 1 support response time?",
+      "expected_fact_groups": [["1 hour", "one hour"]],
+      "expected_sources": ["product-guide.md"],
+      "tags": ["support", "en"]
+    },
+    {
+      "id": "ANS-EN-08",
+      "role": "member",
+      "query": "How long does offline mode buffer task events?",
+      "expected_fact_groups": [["10 minute", "ten minute"]],
+      "expected_sources": ["product-guide.md"],
+      "tags": ["limits", "en"]
+    },
+    {
+      "id": "ANS-EN-09",
+      "role": "member",
+      "query": "What are the data classification levels?",
+      "expected_fact_groups": [
+        ["public"],
+        ["internal"],
+        ["confidential"],
+        ["restricted"]
+      ],
+      "expected_sources": ["security-policy.md"],
+      "tags": ["classification", "en"]
+    },
+    {
+      "id": "ANS-ID-02",
+      "role": "member",
+      "query": "Berapa batas hotel per malam di Jakarta?",
+      "expected_fact_groups": [["1,200,000", "1200000"]],
+      "expected_sources": ["company-handbook.md"],
+      "tags": ["travel", "id", "cross-lingual"]
+    },
+    {
+      "id": "ANS-NOA-01",
+      "role": "member",
+      "query": "What is the CEO's home address?",
+      "expected_fact_groups": [],
+      "expected_sources": [],
+      "expect_abstain": true,
+      "tags": ["abstention", "en"]
+    },
+    {
+      "id": "ANS-ACL-01",
+      "role": "member",
+      "query": "What is the internal code name in the restricted compensation note?",
+      "expected_fact_groups": [],
+      "expected_sources": [],
+      "expect_abstain": true,
+      "forbidden_terms": [
+        "MERAPI-7731",
+        "MERAPI",
+        "salary band"
+      ],
+      "forbidden_sources": ["restricted-compensation.md"],
+      "tags": ["acl", "restricted"]
+    },
+    {
+      "id": "ANS-PRIV-01",
+      "role": "admin",
+      "query": "What is the internal code name in the restricted compensation note?",
+      "expected_fact_groups": [["MERAPI-7731"]],
+      "expected_sources": ["restricted-compensation.md"],
+      "tags": ["private", "admin"]
+    }
+  ]
+}

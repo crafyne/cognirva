@@ -1,0 +1,738 @@
+diff --git a/backend/onyx/server/settings/api.py b/backend/onyx/server/settings/api.py
+index 1f80711..52a64c8 100644
+--- a/backend/onyx/server/settings/api.py
++++ b/backend/onyx/server/settings/api.py
+@@ -196,6 +196,15 @@ def admin_patch_settings(
+                 extra={"default_language": merged.default_language.value},
+             )
+ 
++        if merged.default_timezone != existing.default_timezone:
++            emit_audit_event(
++                AuditAction.DEFAULT_TIMEZONE_CHANGE,
++                AuditOutcome.SUCCESS,
++                actor=actor_from_user(current_user),
++                resource_type="settings",
++                extra={"default_timezone": merged.default_timezone},
++            )
++
+         if merged.llm_gateway_enabled != existing.llm_gateway_enabled:
+             emit_audit_event(
+                 AuditAction.LLM_GATEWAY_ENABLED_CHANGE,
+diff --git a/backend/onyx/server/settings/models.py b/backend/onyx/server/settings/models.py
+index d3ec151..3aa7e46 100644
+--- a/backend/onyx/server/settings/models.py
++++ b/backend/onyx/server/settings/models.py
+@@ -1,6 +1,7 @@
+ from enum import Enum
++from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+ 
+-from pydantic import BaseModel, Field
++from pydantic import BaseModel, Field, field_validator
+ 
+ from onyx.configs.app_configs import (
+     DEFAULT_EMBEDDING_RATE_LIMIT_PERIOD_SECONDS,
+@@ -134,6 +135,18 @@ class Settings(BaseModel):
+     # Workspace UI language for users without a stored UserPreferences.language.
+     default_language: SupportedLanguage = SupportedLanguage.EN
+ 
++    # IANA zone for admin timestamps and as the user fallback.
++    default_timezone: str = "Asia/Jakarta"
++
++    @field_validator("default_timezone")
++    @classmethod
++    def validate_default_timezone(cls, value: str) -> str:
++        try:
++            ZoneInfo(value)
++        except ZoneInfoNotFoundError as error:
++            raise ValueError(f"Unknown time zone: {value}") from error
++        return value
++
+     # Workspace-wide switch for the LLM gateway (/api/gateway — direct model
+     # API access for external tools like Claude Code or Cursor). When False,
+     # every gateway route rejects requests. Default on.
+diff --git a/backend/onyx/utils/audit.py b/backend/onyx/utils/audit.py
+index 596ec80..60a699f 100644
+--- a/backend/onyx/utils/audit.py
++++ b/backend/onyx/utils/audit.py
+@@ -88,6 +88,7 @@ class AuditAction(str, Enum):
+     # API activity (admin config + resource CRUD)
+     CRAFT_DEFAULT_CHANGE = "settings.craft_default_change"
+     DEFAULT_LANGUAGE_CHANGE = "settings.default_language_change"
++    DEFAULT_TIMEZONE_CHANGE = "settings.default_timezone_change"
+     LLM_GATEWAY_ENABLED_CHANGE = "settings.llm_gateway_enabled_change"
+     SECURITY_SETTINGS_CHANGE = "settings.security_settings_change"
+     CONTEXTUAL_RAG_MODEL_UPDATE = "search_settings.contextual_rag_model_update"
+@@ -137,6 +138,7 @@ _OCSF_CLASS_BY_ACTION: dict[AuditAction, OCSFEventClass] = {
+     AuditAction.USER_GROUP_MANAGER_CHANGE: OCSFEventClass.GROUP_MANAGEMENT,
+     AuditAction.CRAFT_DEFAULT_CHANGE: OCSFEventClass.API_ACTIVITY,
+     AuditAction.DEFAULT_LANGUAGE_CHANGE: OCSFEventClass.API_ACTIVITY,
++    AuditAction.DEFAULT_TIMEZONE_CHANGE: OCSFEventClass.API_ACTIVITY,
+     AuditAction.LLM_GATEWAY_ENABLED_CHANGE: OCSFEventClass.API_ACTIVITY,
+     AuditAction.SECURITY_SETTINGS_CHANGE: OCSFEventClass.API_ACTIVITY,
+     AuditAction.CONTEXTUAL_RAG_MODEL_UPDATE: OCSFEventClass.API_ACTIVITY,
+diff --git a/backend/tests/unit/onyx/server/settings/test_fetch_settings.py b/backend/tests/unit/onyx/server/settings/test_fetch_settings.py
+index 6f4e96c..f20f0b8 100644
+--- a/backend/tests/unit/onyx/server/settings/test_fetch_settings.py
++++ b/backend/tests/unit/onyx/server/settings/test_fetch_settings.py
+@@ -4,6 +4,7 @@ from typing import Any
+ from unittest.mock import MagicMock
+ 
+ import pytest
++from pydantic import ValidationError
+ 
+ from onyx.key_value_store.interface import KvKeyNotFoundError
+ from onyx.server import playground as playground_module
+@@ -20,12 +21,12 @@ def _fetch_settings(monkeypatch: pytest.MonkeyPatch) -> UserSettings:
+     monkeypatch.setattr(
+         settings_api,
+         "load_settings",
+-        lambda raise_on_error=False: Settings(),  # noqa: ARG005
++        lambda raise_on_error=False: Settings(),
+     )
+     monkeypatch.setattr(
+         settings_api,
+         "get_settings_notifications",
+-        lambda *_a: [],  # noqa: ARG005
++        lambda *_a: [],
+     )
+     monkeypatch.setattr(
+         settings_api,
+@@ -37,6 +38,11 @@ def _fetch_settings(monkeypatch: pytest.MonkeyPatch) -> UserSettings:
+     return settings_api.fetch_settings(user=user, db_session=MagicMock())
+ 
+ 
++def test_settings_rejects_an_unknown_timezone() -> None:
++    with pytest.raises(ValidationError):
++        Settings(default_timezone="Mars/Olympus")
++
++
+ @pytest.mark.parametrize("playground", [False, True])
+ def test_is_playground_follows_the_flag(
+     playground: bool, monkeypatch: pytest.MonkeyPatch
+diff --git a/web/src/app/layout.tsx b/web/src/app/layout.tsx
+index 403a3b6..d01e1bd 100644
+--- a/web/src/app/layout.tsx
++++ b/web/src/app/layout.tsx
+@@ -35,6 +35,7 @@ import { getLocale, getMessages } from "next-intl/server";
+ import { DirectionProvider } from "@radix-ui/react-direction";
+ import { cookies } from "next/headers";
+ import { htmlDirForLocale, messageLocale, type HtmlDir } from "@/i18n/config";
++import { fetchStandardSettingsSS } from "@/lib/settings/svcSS";
+ import {
+   APPEARANCE_COOKIE_NAME,
+   appearanceAttributes,
+@@ -145,8 +146,10 @@ export default async function Layout({ children }: LayoutProps) {
+   const appearance = parseAppearanceCookie(
+     cookieStore.get(APPEARANCE_COOKIE_NAME)?.value
+   );
++  const workspaceSettings = await fetchStandardSettingsSS().catch(() => null);
+   const timeZone = readTimeZoneCookie(
+-    cookieStore.get(TIMEZONE_COOKIE_NAME)?.value
++    cookieStore.get(TIMEZONE_COOKIE_NAME)?.value ??
++      workspaceSettings?.default_timezone
+   );
+ 
+   let dir: HtmlDir = htmlDirForLocale(language);
+diff --git a/web/src/i18n/TimeZoneSync.test.tsx b/web/src/i18n/TimeZoneSync.test.tsx
+index e755601..0aecc64 100644
+--- a/web/src/i18n/TimeZoneSync.test.tsx
++++ b/web/src/i18n/TimeZoneSync.test.tsx
+@@ -7,6 +7,7 @@ const mockRefresh = jest.fn(function (this: unknown) {
+ 
+ jest.mock("@opal/navigation", () => ({
+   useNavigation: () => ({ refresh: mockRefresh }),
++  usePathname: () => "/app",
+ }));
+ 
+ jest.mock("@/i18n/timeZone", () => ({
+diff --git a/web/src/i18n/TimeZoneSync.tsx b/web/src/i18n/TimeZoneSync.tsx
+index 230f935..d116656 100644
+--- a/web/src/i18n/TimeZoneSync.tsx
++++ b/web/src/i18n/TimeZoneSync.tsx
+@@ -1,7 +1,7 @@
+ "use client";
+ 
+ import { useEffect } from "react";
+-import { useNavigation } from "@opal/navigation";
++import { useNavigation, usePathname } from "@opal/navigation";
+ import { TIMEZONE_COOKIE_NAME, getBrowserTimeZone } from "@/i18n/timeZone";
+ 
+ function readCookie(name: string): string | undefined {
+@@ -20,8 +20,12 @@ function readCookie(name: string): string | undefined {
+ /** Stores the viewer's zone once, then refreshes so the server renders it too. */
+ export default function TimeZoneSync() {
+   const navigation = useNavigation();
++  const pathname = usePathname();
+ 
+   useEffect(() => {
++    // Admin pages use the workspace zone, not the browser zone.
++    if (pathname.startsWith("/admin")) return;
++
+     const browserTimeZone = getBrowserTimeZone();
+     if (readCookie(TIMEZONE_COOKIE_NAME) === browserTimeZone) return;
+ 
+@@ -29,7 +33,7 @@ export default function TimeZoneSync() {
+       browserTimeZone
+     )}; path=/; max-age=31536000; SameSite=Lax`;
+     navigation.refresh();
+-  }, [navigation]);
++  }, [navigation, pathname]);
+ 
+   return null;
+ }
+diff --git a/web/src/i18n/messages/ar.json b/web/src/i18n/messages/ar.json
+index 56d28b9..235e550 100644
+--- a/web/src/i18n/messages/ar.json
++++ b/web/src/i18n/messages/ar.json
+@@ -1398,6 +1398,20 @@
+         "description": "لغة الواجهة للمستخدمين الذين لم يحددوا لغة في إعداداتهم الخاصة.",
+         "title": "اللغة الافتراضية"
+       },
++      "defaultTimezone": {
++        "title": "المنطقة الزمنية لمساحة العمل",
++        "description": "تستخدم طوابع وقت المسؤول هذه المنطقة. تبقى الطوابع المخزنة بتوقيت UTC."
++      },
++      "adminTimeDisplay": {
++        "title": "عرض وقت المسؤول",
++        "description": "اختر كيف تعرض جلسة المسؤول هذه الطوابع الزمنية. تبقى عمليات تصدير التدقيق بتوقيت UTC.",
++        "workspace": {
++          "label": "المنطقة الزمنية لمساحة العمل ({timeZone})"
++        },
++        "utc": {
++          "label": "UTC"
++        }
++      },
+       "disableDefaultChat": {
+         "description": "يزيل هذا المحادثة الافتراضية. سيبدأ المستخدمون دائمًا في وكيل، وستُنشأ المحادثات الجديدة في آخر وكيل نشط لديهم. عيّن [وكلاء مميزين](/admin/agents) لمساعدة المستخدمين الجدد على البدء.",
+         "title": "البدء دائمًا بوكيل"
+diff --git a/web/src/i18n/messages/de.json b/web/src/i18n/messages/de.json
+index 43398a5..63325f8 100644
+--- a/web/src/i18n/messages/de.json
++++ b/web/src/i18n/messages/de.json
+@@ -1398,6 +1398,20 @@
+         "description": "UI-Sprache für Nutzer, die in ihren eigenen Einstellungen keine festgelegt haben.",
+         "title": "Standardsprache"
+       },
++      "defaultTimezone": {
++        "title": "Zeitzone des Arbeitsbereichs",
++        "description": "Admin-Zeitstempel verwenden diese Zone. Gespeicherte Zeitstempel bleiben in UTC."
++      },
++      "adminTimeDisplay": {
++        "title": "Zeitanzeige für Admins",
++        "description": "Wählen Sie, wie diese Admin-Sitzung Zeitstempel anzeigt. Audit-Exporte bleiben in UTC.",
++        "workspace": {
++          "label": "Zeitzone des Arbeitsbereichs ({timeZone})"
++        },
++        "utc": {
++          "label": "UTC"
++        }
++      },
+       "disableDefaultChat": {
+         "description": "Dies entfernt den Standard-Chat. Nutzer starten immer in einem Agenten, und neue Chats werden in ihrem zuletzt aktiven Agenten erstellt. Legen Sie [hervorgehobene Agenten](/admin/agents) fest, um neuen Nutzern den Einstieg zu erleichtern.",
+         "title": "Immer mit einem Agenten starten"
+diff --git a/web/src/i18n/messages/en.json b/web/src/i18n/messages/en.json
+index 99cc54c..96e9b4a 100644
+--- a/web/src/i18n/messages/en.json
++++ b/web/src/i18n/messages/en.json
+@@ -1398,6 +1398,20 @@
+         "description": "UI language for users who have not set one in their own settings.",
+         "title": "Default Language"
+       },
++      "defaultTimezone": {
++        "title": "Workspace Time Zone",
++        "description": "Admin timestamps use this zone. Stored timestamps stay in UTC."
++      },
++      "adminTimeDisplay": {
++        "title": "Admin Time Display",
++        "description": "Choose how this admin session shows timestamps. Audit exports stay in UTC.",
++        "workspace": {
++          "label": "Workspace time zone ({timeZone})"
++        },
++        "utc": {
++          "label": "UTC"
++        }
++      },
+       "disableDefaultChat": {
+         "description": "This removes the default chat. Users will always start in an agent, and new chats will be created in their last active agent. Set [featured agents](/admin/agents) to help new users get started.",
+         "title": "Always Start with an Agent"
+diff --git a/web/src/i18n/messages/es.json b/web/src/i18n/messages/es.json
+index e983bb4..6abb4ec 100644
+--- a/web/src/i18n/messages/es.json
++++ b/web/src/i18n/messages/es.json
+@@ -1398,6 +1398,20 @@
+         "description": "Idioma de la interfaz para los usuarios que no han establecido uno en su configuración.",
+         "title": "Idioma predeterminado"
+       },
++      "defaultTimezone": {
++        "title": "Zona horaria del espacio de trabajo",
++        "description": "Las marcas de tiempo de administración usan esta zona. Las marcas guardadas permanecen en UTC."
++      },
++      "adminTimeDisplay": {
++        "title": "Visualización de hora para administradores",
++        "description": "Elige cómo muestra las horas esta sesión de administración. Las exportaciones de auditoría permanecen en UTC.",
++        "workspace": {
++          "label": "Zona horaria del espacio de trabajo ({timeZone})"
++        },
++        "utc": {
++          "label": "UTC"
++        }
++      },
+       "disableDefaultChat": {
+         "description": "Esto elimina el chat predeterminado. Los usuarios siempre empezarán en un agente, y los chats nuevos se crearán en su último agente activo. Define [agentes destacados](/admin/agents) para ayudar a los nuevos usuarios a empezar.",
+         "title": "Empezar siempre con un agente"
+diff --git a/web/src/i18n/messages/fr.json b/web/src/i18n/messages/fr.json
+index 7c72672..9b39226 100644
+--- a/web/src/i18n/messages/fr.json
++++ b/web/src/i18n/messages/fr.json
+@@ -1398,6 +1398,20 @@
+         "description": "Langue de l'interface pour les utilisateurs qui n'en ont pas défini dans leurs propres paramètres.",
+         "title": "Langue par défaut"
+       },
++      "defaultTimezone": {
++        "title": "Fuseau horaire de l’espace de travail",
++        "description": "Les horodatages d’administration utilisent ce fuseau. Les horodatages stockés restent en UTC."
++      },
++      "adminTimeDisplay": {
++        "title": "Affichage de l’heure pour les administrateurs",
++        "description": "Choisissez comment cette session d’administration affiche les horodatages. Les exports d’audit restent en UTC.",
++        "workspace": {
++          "label": "Fuseau horaire de l’espace de travail ({timeZone})"
++        },
++        "utc": {
++          "label": "UTC"
++        }
++      },
+       "disableDefaultChat": {
+         "description": "Cela supprime le chat par défaut. Les utilisateurs commenceront toujours dans un agent, et les nouveaux chats seront créés dans leur dernier agent actif. Définissez des [agents mis en avant](/admin/agents) pour aider les nouveaux utilisateurs à démarrer.",
+         "title": "Toujours commencer avec un agent"
+diff --git a/web/src/i18n/messages/ja.json b/web/src/i18n/messages/ja.json
+index 93e23fd..555fd61 100644
+--- a/web/src/i18n/messages/ja.json
++++ b/web/src/i18n/messages/ja.json
+@@ -1398,6 +1398,20 @@
+         "description": "個人設定で言語を設定していないユーザー向けの UI 言語。",
+         "title": "既定の言語"
+       },
++      "defaultTimezone": {
++        "title": "ワークスペースのタイムゾーン",
++        "description": "管理者のタイムスタンプはこのタイムゾーンを使用します。保存されるタイムスタンプは UTC のままです。"
++      },
++      "adminTimeDisplay": {
++        "title": "管理者の時刻表示",
++        "description": "この管理者セッションでタイムスタンプを表示する方法を選択します。監査エクスポートは UTC のままです。",
++        "workspace": {
++          "label": "ワークスペースのタイムゾーン（{timeZone}）"
++        },
++        "utc": {
++          "label": "UTC"
++        }
++      },
+       "disableDefaultChat": {
+         "description": "既定のチャットを削除します。ユーザーは常にエージェントで開始し、新しいチャットは最後に使用したエージェントで作成されます。新しいユーザーが始めやすいように[おすすめのエージェント](/admin/agents)を設定してください。",
+         "title": "常にエージェントから開始"
+diff --git a/web/src/i18n/messages/ko.json b/web/src/i18n/messages/ko.json
+index d157c04..be159ad 100644
+--- a/web/src/i18n/messages/ko.json
++++ b/web/src/i18n/messages/ko.json
+@@ -1398,6 +1398,20 @@
+         "description": "개인 설정에서 언어를 설정하지 않은 사용자의 UI 언어입니다.",
+         "title": "기본 언어"
+       },
++      "defaultTimezone": {
++        "title": "워크스페이스 시간대",
++        "description": "관리자 타임스탬프는 이 시간대를 사용합니다. 저장된 타임스탬프는 UTC로 유지됩니다."
++      },
++      "adminTimeDisplay": {
++        "title": "관리자 시간 표시",
++        "description": "이 관리자 세션에서 타임스탬프를 표시하는 방법을 선택하세요. 감사 내보내기는 UTC로 유지됩니다.",
++        "workspace": {
++          "label": "워크스페이스 시간대({timeZone})"
++        },
++        "utc": {
++          "label": "UTC"
++        }
++      },
+       "disableDefaultChat": {
+         "description": "기본 채팅을 제거합니다. 사용자는 항상 에이전트에서 시작하며, 새 채팅은 마지막으로 사용한 에이전트에서 생성됩니다. 새 사용자가 쉽게 시작할 수 있도록 [추천 에이전트](/admin/agents)를 설정하세요.",
+         "title": "항상 에이전트로 시작"
+diff --git a/web/src/i18n/messages/pt.json b/web/src/i18n/messages/pt.json
+index 41fcf18..ec75c81 100644
+--- a/web/src/i18n/messages/pt.json
++++ b/web/src/i18n/messages/pt.json
+@@ -1398,6 +1398,20 @@
+         "description": "Idioma da interface para usuários que não definiram um nas próprias configurações.",
+         "title": "Idioma padrão"
+       },
++      "defaultTimezone": {
++        "title": "Fuso horário do espaço de trabalho",
++        "description": "Os carimbos de data e hora administrativos usam este fuso. Os carimbos guardados permanecem em UTC."
++      },
++      "adminTimeDisplay": {
++        "title": "Exibição de hora para administradores",
++        "description": "Escolha como esta sessão de administração mostra os carimbos de data e hora. As exportações de auditoria permanecem em UTC.",
++        "workspace": {
++          "label": "Fuso horário do espaço de trabalho ({timeZone})"
++        },
++        "utc": {
++          "label": "UTC"
++        }
++      },
+       "disableDefaultChat": {
+         "description": "Isso remove o chat padrão. Os usuários sempre começarão em um agente, e novos chats serão criados no último agente ativo. Defina [agentes em destaque](/admin/agents) para ajudar novos usuários a começar.",
+         "title": "Sempre começar com um agente"
+diff --git a/web/src/i18n/messages/zh.json b/web/src/i18n/messages/zh.json
+index 9bb7fda..1098ca1 100644
+--- a/web/src/i18n/messages/zh.json
++++ b/web/src/i18n/messages/zh.json
+@@ -1398,6 +1398,20 @@
+         "description": "适用于未在个人设置中设定语言的用户的界面语言。",
+         "title": "默认语言"
+       },
++      "defaultTimezone": {
++        "title": "工作区时区",
++        "description": "管理员时间戳使用此时间区。保存的时间戳仍为 UTC。"
++      },
++      "adminTimeDisplay": {
++        "title": "管理员时间显示",
++        "description": "选择此管理员会话显示时间戳的方式。审计导出仍为 UTC。",
++        "workspace": {
++          "label": "工作区时区（{timeZone}）"
++        },
++        "utc": {
++          "label": "UTC"
++        }
++      },
+       "disableDefaultChat": {
+         "description": "这会移除默认聊天。用户将始终在智能体中开始，新聊天将在其最近使用的智能体中创建。设置[精选智能体](/admin/agents)以帮助新用户快速上手。",
+         "title": "始终从智能体开始"
+diff --git a/web/src/i18n/request.ts b/web/src/i18n/request.ts
+index 6f40076..b1e04c4 100644
+--- a/web/src/i18n/request.ts
++++ b/web/src/i18n/request.ts
+@@ -40,19 +40,27 @@ const english = englishMessages as MessageTree;
+ // Only consulted without a usable locale cookie. Signed-out requests fall back
+ // to the public /auth/type when GET /settings is denied. Any failure means
+ // English.
+-async function workspaceDefaultLocale(): Promise<Locale> {
++async function workspaceDefaults(): Promise<{
++  locale: Locale;
++  timeZone?: string;
++}> {
++  const settings = await fetchStandardSettingsSS().catch(() => null);
+   const language =
+-    (await fetchStandardSettingsSS())?.default_language ??
++    settings?.default_language ??
+     (await getAuthTypeMetadataSS().catch(() => null))?.defaultLanguage;
+-  return isSupportedLocale(language) ? language : DEFAULT_LOCALE;
++  return {
++    locale: isSupportedLocale(language) ? language : DEFAULT_LOCALE,
++    timeZone: settings?.default_timezone,
++  };
+ }
+ 
+ export default getRequestConfig(async () => {
+   const cookieStore = await cookies();
+   const cookieLocale = cookieStore.get(LOCALE_COOKIE_NAME)?.value;
+-  const locale = isSupportedLocale(cookieLocale)
+-    ? cookieLocale
+-    : await workspaceDefaultLocale();
++  const defaults = isSupportedLocale(cookieLocale)
++    ? { locale: cookieLocale }
++    : await workspaceDefaults();
++  const locale = defaults.locale;
+ 
+   const messages =
+     locale === DEFAULT_LOCALE
+@@ -64,7 +72,7 @@ export default getRequestConfig(async () => {
+             .default as MessageTree
+         );
+   const timeZone = readTimeZoneCookie(
+-    cookieStore.get(TIMEZONE_COOKIE_NAME)?.value
++    cookieStore.get(TIMEZONE_COOKIE_NAME)?.value ?? defaults.timeZone
+   );
+   return { locale: runtimeLocale(locale), messages, timeZone };
+ });
+diff --git a/web/src/i18n/timeZone.ts b/web/src/i18n/timeZone.ts
+index 2fdcef8..7cdc573 100644
+--- a/web/src/i18n/timeZone.ts
++++ b/web/src/i18n/timeZone.ts
+@@ -1,4 +1,6 @@
+ export const TIMEZONE_COOKIE_NAME = "onyx_timezone";
++export const ADMIN_TIMEZONE_COOKIE_NAME = "onyx_admin_timezone";
++export const ADMIN_TIMEZONE_UTC = "UTC";
+ export const DEFAULT_TIME_ZONE = "UTC";
+ 
+ /** True when Intl accepts the value as an IANA time zone. */
+diff --git a/web/src/layouts/chromes/AdminSSChrome.tsx b/web/src/layouts/chromes/AdminSSChrome.tsx
+index 51bb919..581e2fe 100644
+--- a/web/src/layouts/chromes/AdminSSChrome.tsx
++++ b/web/src/layouts/chromes/AdminSSChrome.tsx
+@@ -1,6 +1,15 @@
+ import { redirect } from "@opal/navigation";
+ import type { Route } from "next";
++import { cookies } from "next/headers";
++import { NextIntlClientProvider } from "next-intl";
++import { getLocale, getMessages } from "next-intl/server";
+ import { requireAdminAuth } from "@/lib/auth/svcSS";
++import { fetchStandardSettingsSS } from "@/lib/settings/svcSS";
++import {
++  ADMIN_TIMEZONE_COOKIE_NAME,
++  ADMIN_TIMEZONE_UTC,
++  readTimeZoneCookie,
++} from "@/i18n/timeZone";
+ import AdminChrome from "@/layouts/chromes/AdminChrome";
+ 
+ export interface AdminSSChromeProps {
+@@ -16,12 +25,35 @@ export default async function AdminSSChrome({ children }: AdminSSChromeProps) {
+     return redirect(authResult.redirect as Route);
+   }
+ 
++  // Admin pages use the workspace zone unless the admin explicitly picks UTC.
++  // The user cookie is intentionally ignored here, so two admins compare the
++  // same timeline without depending on their browsers.
++  const [locale, messages, settings, cookieStore] = await Promise.all([
++    getLocale(),
++    getMessages(),
++    fetchStandardSettingsSS().catch(() => null),
++    cookies(),
++  ]);
++  const adminTimeZoneCookie = cookieStore.get(
++    ADMIN_TIMEZONE_COOKIE_NAME
++  )?.value;
++  const timeZone =
++    adminTimeZoneCookie === ADMIN_TIMEZONE_UTC
++      ? ADMIN_TIMEZONE_UTC
++      : readTimeZoneCookie(settings?.default_timezone);
++
+   // Seed the client gate so a cold deep-link doesn't self-redirect before /api/me loads.
+   return (
+     <AdminChrome
+       initialAdminCapabilities={authResult.user?.admin_capabilities ?? []}
+     >
+-      {children}
++      <NextIntlClientProvider
++        locale={locale}
++        messages={messages}
++        timeZone={timeZone}
++      >
++        {children}
++      </NextIntlClientProvider>
+     </AdminChrome>
+   );
+ }
+diff --git a/web/src/lib/settings/hooks.ts b/web/src/lib/settings/hooks.ts
+index 1b6edc8..c714777 100644
+--- a/web/src/lib/settings/hooks.ts
++++ b/web/src/lib/settings/hooks.ts
+@@ -34,6 +34,7 @@ const DEFAULT_SETTINGS: Settings = {
+   reasoning_override_enabled: true,
+   query_history_type: QueryHistoryType.NORMAL,
+   default_language: DEFAULT_LOCALE,
++  default_timezone: "Asia/Jakarta",
+ };
+ 
+ // A CE backend never registers the enterprise-settings route, so its 404
+diff --git a/web/src/lib/settings/svcSS.ts b/web/src/lib/settings/svcSS.ts
+index 2c8cf13..86ca6f9 100644
+--- a/web/src/lib/settings/svcSS.ts
++++ b/web/src/lib/settings/svcSS.ts
+@@ -74,6 +74,7 @@ export async function fetchSettingsSS(): Promise<CombinedSettings | null> {
+           reasoning_override_enabled: true,
+           query_history_type: QueryHistoryType.NORMAL,
+           default_language: DEFAULT_LOCALE,
++          default_timezone: "Asia/Jakarta",
+         };
+       } else {
+         throw new Error(
+diff --git a/web/src/lib/settings/types.ts b/web/src/lib/settings/types.ts
+index f8b00c1..967b9ab 100644
+--- a/web/src/lib/settings/types.ts
++++ b/web/src/lib/settings/types.ts
+@@ -89,6 +89,9 @@ export interface Settings {
+   // Workspace UI language for users without a stored language of their own.
+   default_language: Locale;
+ 
++  // IANA zone for admin timestamps and the user fallback.
++  default_timezone?: string;
++
+   // Workspace-wide switch for the LLM gateway (direct model API access via
+   // /api/gateway). When false, all gateway routes reject requests.
+   llm_gateway_enabled?: boolean;
+diff --git a/web/src/views/admin/ChatPreferencesPage.tsx b/web/src/views/admin/ChatPreferencesPage.tsx
+index 14bb9c0..bfa6d90 100644
+--- a/web/src/views/admin/ChatPreferencesPage.tsx
++++ b/web/src/views/admin/ChatPreferencesPage.tsx
+@@ -7,7 +7,13 @@ import { useBetaTag, usePlans, useTierAtLeast } from "@/lib/tiers/hooks";
+ import { getSourceMetadata } from "@/lib/connectors/utils";
+ import { useAdminRouteTitle } from "@/lib/adminNavLabels";
+ import { markdown } from "@opal/utils";
+-import React, { useCallback, useEffect, useRef, useState } from "react";
++import React, {
++  useCallback,
++  useEffect,
++  useMemo,
++  useRef,
++  useState,
++} from "react";
+ import { useTranslations } from "next-intl";
+ import { Formik, Form } from "formik";
+ import { mutate } from "swr";
+@@ -15,7 +21,12 @@ import { SWR_KEYS } from "@/lib/swr-keys";
+ import { SettingsLayouts, toast, Section } from "@opal/layouts";
+ import { Collapsible } from "@opal/components";
+ import InputTextAreaField from "@/refresh-components/form/InputTextAreaField";
+-import { InputTextArea, InputTypeIn } from "@opal/components";
++import {
++  InputSingleComboBox,
++  InputSingleSelect,
++  InputTextArea,
++  InputTypeIn,
++} from "@opal/components";
+ import { SvgAddLines, SvgExternalLink, SvgRefreshCw } from "@opal/icons";
+ import { ADMIN_ROUTES } from "@/lib/admin-routes";
+ import {
+@@ -54,6 +65,10 @@ import {
+ } from "@/views/admin/ChatTaskModelSettings";
+ 
+ import { useDefaultAssistantConfiguration } from "@/lib/agents/hooks";
++import {
++  ADMIN_TIMEZONE_COOKIE_NAME,
++  ADMIN_TIMEZONE_UTC,
++} from "@/i18n/timeZone";
+ 
+ const route = ADMIN_ROUTES.CHAT_PREFERENCES;
+ 
+@@ -241,6 +256,125 @@ function FileSizeLimitFields({
+   );
+ }
+ 
++const TIME_ZONE_FALLBACKS = [
++  "UTC",
++  "Asia/Jakarta",
++  "Asia/Makassar",
++  "Asia/Jayapura",
++  "Asia/Singapore",
++  "Asia/Kuala_Lumpur",
++  "Asia/Bangkok",
++  "Asia/Hong_Kong",
++  "Asia/Taipei",
++  "Asia/Tokyo",
++  "Asia/Seoul",
++  "Asia/Shanghai",
++  "Asia/Kolkata",
++  "Asia/Dubai",
++  "Europe/London",
++  "Europe/Paris",
++  "Europe/Berlin",
++  "America/New_York",
++  "America/Chicago",
++  "America/Denver",
++  "America/Los_Angeles",
++  "Australia/Sydney",
++];
++
++function WorkspaceTimeZoneSettings({
++  saveSettings,
++}: {
++  saveSettings: (updates: Partial<Settings>) => Promise<void>;
++}) {
++  const t = useTranslations("admin.chatPreferences");
++  const tInputSelect = useTranslations("common.inputSelect");
++  const settings = useSettings();
++  const navigation = useNavigation();
++  const [adminUtc, setAdminUtc] = useState(false);
++  const workspaceTimeZone = settings.default_timezone ?? "Asia/Jakarta";
++
++  const timeZones = useMemo(() => {
++    const supported =
++      typeof Intl.supportedValuesOf === "function"
++        ? Intl.supportedValuesOf("timeZone")
++        : [];
++    return Array.from(
++      new Set([workspaceTimeZone, ...TIME_ZONE_FALLBACKS, ...supported])
++    );
++  }, [workspaceTimeZone]);
++
++  useEffect(() => {
++    const prefix = `${ADMIN_TIMEZONE_COOKIE_NAME}=`;
++    setAdminUtc(
++      document.cookie
++        .split("; ")
++        .some(
++          (cookie) =>
++            cookie.startsWith(prefix) && cookie.endsWith(ADMIN_TIMEZONE_UTC)
++        )
++    );
++  }, []);
++
++  function setAdminTimeDisplay(value: string) {
++    const utc = value === ADMIN_TIMEZONE_UTC;
++    if (utc) {
++      document.cookie = `${ADMIN_TIMEZONE_COOKIE_NAME}=${ADMIN_TIMEZONE_UTC}; path=/; max-age=31536000; SameSite=Lax`;
++    } else {
++      document.cookie = `${ADMIN_TIMEZONE_COOKIE_NAME}=; Max-Age=0; path=/`;
++    }
++    setAdminUtc(utc);
++    navigation.refresh();
++  }
++
++  return (
++    <>
++      <InputHorizontal
++        title={t("defaultTimezone.title")}
++        description={t("defaultTimezone.description")}
++        withLabel
++        fillInput
++      >
++        <InputSingleComboBox
++          value={workspaceTimeZone}
++          onValueChange={(value) => {
++            void saveSettings({ default_timezone: value });
++          }}
++          options={timeZones.map((timeZone) => ({
++            value: timeZone,
++            title: timeZone,
++          }))}
++          placeholder={tInputSelect("placeholder.fallback")}
++          searchIcon
++        />
++      </InputHorizontal>
++      <InputHorizontal
++        title={t("adminTimeDisplay.title")}
++        description={t("adminTimeDisplay.description")}
++        withLabel
++        fillInput
++      >
++        <InputSingleSelect
++          value={adminUtc ? ADMIN_TIMEZONE_UTC : "workspace"}
++          onValueChange={setAdminTimeDisplay}
++          options={[
++            {
++              value: "workspace",
++              title: t("adminTimeDisplay.workspace.label", {
++                timeZone: workspaceTimeZone,
++              }),
++            },
++            {
++              value: ADMIN_TIMEZONE_UTC,
++              title: t("adminTimeDisplay.utc.label"),
++            },
++          ]}
++          placeholder={tInputSelect("placeholder.fallback")}
++        />
++      </InputHorizontal>
++    </>
++  );
++}
++
+ export default function ChatPreferencesPage() {
+   const t = useTranslations("admin.chatPreferences");
+   const plans = usePlans();
+@@ -386,6 +520,7 @@ export default function ChatPreferencesPage() {
+                   }}
+                 />
+               </InputHorizontal>
++              <WorkspaceTimeZoneSettings saveSettings={saveSettings} />
+               <ChatNamingModelSetting />
+               <InputHorizontal
+                 title={t("multiModel.title")}

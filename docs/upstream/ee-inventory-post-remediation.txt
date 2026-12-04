@@ -1,0 +1,28 @@
+# Enterprise boundary audit
+# repository: https://github.com/onyx-dot-app/onyx-foss.git
+# commit: 1102b8ecf342280e0481853d6ddc2d855e440dd7
+# date: 2026-11-26T21:50:53Z
+
+## Enterprise license files
+other      ./LICENSE
+other      ./web/LICENSE
+other      ./.agents/skills/greptile/LICENSE
+other      ./.agents/skills/greptile/plugins/greptile/LICENSE
+other      ./backend/LICENSE
+other      ./cli/internal/markdown/lexers/LICENSE
+other      ./extensions/chrome/LICENSE
+other      ./terraform-provider-onyx/LICENSE
+
+## Enterprise directories
+
+## Enterprise file counts
+web/src/ee: 0
+web/src/app/ee: 0
+backend/ee: 0
+backend/tests importing ee.*: 132
+
+## Core frontend imports of @/ee
+
+## Non-test backend imports of ee.*
+
+## Files in Enterprise directories

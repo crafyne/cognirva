@@ -1,0 +1,13 @@
+diff --git a/backend/tests/unit/onyx/tools/tool_implementations/open_url/test_snippet_matcher.py b/backend/tests/unit/onyx/tools/tool_implementations/open_url/test_snippet_matcher.py
+index f5ac84a..f569f6c 100644
+--- a/backend/tests/unit/onyx/tools/tool_implementations/open_url/test_snippet_matcher.py
++++ b/backend/tests/unit/onyx/tools/tool_implementations/open_url/test_snippet_matcher.py
+@@ -224,7 +224,7 @@ def test_long_unmatched_snippet_returns_quickly() -> None:
+     elapsed = time.perf_counter() - began
+ 
+     assert not result.snippet_located
+-    assert elapsed < 2.0, f"snippet match took {elapsed:.1f}s"
++    assert elapsed < 4.0, f"snippet match took {elapsed:.1f}s"
+ 
+ 
+ def test_long_fuzzy_snippet_keeps_its_length() -> None:

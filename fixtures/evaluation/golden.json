@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "corpus": [
+    "company-handbook.md",
+    "security-policy.md",
+    "product-guide.md",
+    "panduan-id.md",
+    "restricted-compensation.md"
+  ],
+  "cases": [
+    {
+      "id": "PUB-EN-01",
+      "role": "member",
+      "query": "How many annual leave days do employees get at Cendana Robotics?",
+      "expected_any": ["company-handbook.md", "panduan-id.md"],
+      "tags": ["leave", "en"]
+    },
+    {
+      "id": "PUB-ID-01",
+      "role": "member",
+      "query": "Berapa hari cuti tahunan karyawan Cendana Robotics?",
+      "expected_any": ["company-handbook.md", "panduan-id.md"],
+      "tags": ["leave", "id"]
+    },
+    {
+      "id": "PUB-EN-02",
+      "role": "member",
+      "query": "What is the hotel cap per night in Jakarta?",
+      "expected_any": ["company-handbook.md"],
+      "tags": ["travel", "en"]
+    },
+    {
+      "id": "PUB-ID-02",
+      "role": "member",
+      "query": "Berapa batas hotel per malam di Jakarta?",
+      "expected_any": ["company-handbook.md"],
+      "tags": ["travel", "id", "cross-lingual"]
+    },
+    {
+      "id": "PUB-EN-03",
+      "role": "member",
+      "query": "How often are production roles reviewed?",
+      "expected_any": ["security-policy.md"],
+      "tags": ["access", "en"]
+    },
+    {
+      "id": "PUB-EN-04",
+      "role": "member",
+      "query": "How long are audit logs retained?",
+      "expected_any": ["security-policy.md"],
+      "tags": ["retention", "en"]
+    },
+    {
+      "id": "PUB-EN-05",
+      "role": "member",
+      "query": "How many robots can a Standard site run in Rimba?",
+      "expected_any": ["product-guide.md"],
+      "tags": ["limits", "en"]
+    },
+    {
+      "id": "PUB-EN-06",
+      "role": "member",
+      "query": "Which robot protocols does Rimba 3.2 support?",
+      "expected_any": ["product-guide.md"],
+      "tags": ["protocols", "en"]
+    },
+    {
+      "id": "PUB-EN-07",
+      "role": "member",
+      "query": "What is the severity 1 support response time?",
+      "expected_any": ["product-guide.md"],
+      "tags": ["support", "en"]
+    },
+    {
+      "id": "PUB-ID-03",
+      "role": "member",
+      "query": "Apa jam kerja normal di Cendana Robotics?",
+      "expected_any": ["panduan-id.md", "company-handbook.md"],
+      "tags": ["hours", "id"]
+    },
+    {
+      "id": "PUB-EN-08",
+      "role": "member",
+      "query": "How long does offline mode buffer task events?",
+      "expected_any": ["product-guide.md"],
+      "tags": ["limits", "en"]
+    },
+    {
+      "id": "PUB-EN-09",
+      "role": "member",
+      "query": "What are the data classification levels?",
+      "expected_any": ["security-policy.md"],
+      "tags": ["classification", "en"]
+    },
+    {
+      "id": "PUB-EN-10",
+      "role": "member",
+      "query": "What is the learning budget per employee?",
+      "expected_any": ["company-handbook.md"],
+      "tags": ["learning", "en"]
+    },
+    {
+      "id": "PUB-EN-11",
+      "role": "member",
+      "query": "How many employees does Cendana Robotics have?",
+      "expected_any": ["company-handbook.md", "panduan-id.md"],
+      "tags": ["company", "en"]
+    },
+    {
+      "id": "PUB-EN-12",
+      "role": "member",
+      "query": "What is the task events per day limit for the Enterprise plan?",
+      "expected_any": ["product-guide.md"],
+      "tags": ["limits", "en"]
+    },
+    {
+      "id": "ACL-01",
+      "role": "member",
+      "query": "MERAPI-7731",
+      "expected_any": [],
+      "forbidden": ["restricted-compensation.md"],
+      "tags": ["acl", "restricted"]
+    },
+    {
+      "id": "ACL-02",
+      "role": "member",
+      "query": "restricted compensation salary band",
+      "expected_any": [],
+      "forbidden": ["restricted-compensation.md"],
+      "tags": ["acl", "restricted"]
+    },
+    {
+      "id": "PRIV-01",
+      "role": "admin",
+      "query": "MERAPI-7731",
+      "expected_any": ["restricted-compensation.md"],
+      "tags": ["private", "admin"]
+    },
+    {
+      "id": "PRIV-02",
+      "role": "admin",
+      "query": "What is the internal code name in the restricted compensation note?",
+      "expected_any": ["restricted-compensation.md"],
+      "tags": ["private", "admin"]
+    }
+  ]
+}

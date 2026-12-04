@@ -1,0 +1,202 @@
+diff --git a/web/src/app/layout.tsx b/web/src/app/layout.tsx
+index e0a92d4..403a3b6 100644
+--- a/web/src/app/layout.tsx
++++ b/web/src/app/layout.tsx
+@@ -29,6 +29,8 @@ import ProductGatingWrapper from "@/providers/ProductGatingWrapper";
+ import SWRConfigProvider from "@/providers/SWRConfigProvider";
+ import { NextIntlClientProvider } from "next-intl";
+ import OpalStringsBridge from "@/i18n/OpalStringsBridge";
++import TimeZoneSync from "@/i18n/TimeZoneSync";
++import { TIMEZONE_COOKIE_NAME, readTimeZoneCookie } from "@/i18n/timeZone";
+ import { getLocale, getMessages } from "next-intl/server";
+ import { DirectionProvider } from "@radix-ui/react-direction";
+ import { cookies } from "next/headers";
+@@ -143,6 +145,9 @@ export default async function Layout({ children }: LayoutProps) {
+   const appearance = parseAppearanceCookie(
+     cookieStore.get(APPEARANCE_COOKIE_NAME)?.value
+   );
++  const timeZone = readTimeZoneCookie(
++    cookieStore.get(TIMEZONE_COOKIE_NAME)?.value
++  );
+ 
+   let dir: HtmlDir = htmlDirForLocale(language);
+   // Dev-only escape hatch so QA can preview either direction without
+@@ -227,7 +232,12 @@ export default async function Layout({ children }: LayoutProps) {
+       </head>
+ 
+       <body className="relative font-interface">
+-        <NextIntlClientProvider locale={locale} messages={messages}>
++        <NextIntlClientProvider
++          locale={locale}
++          messages={messages}
++          timeZone={timeZone}
++        >
++          <TimeZoneSync />
+           <OpalStringsBridge>
+             {/* Radix reads direction from context, not the DOM, so popovers,
+               menus and roving focus need this alongside <html dir>. */}
+diff --git a/web/src/i18n/TimeZoneSync.test.tsx b/web/src/i18n/TimeZoneSync.test.tsx
+new file mode 100644
+index 0000000..e755601
+--- /dev/null
++++ b/web/src/i18n/TimeZoneSync.test.tsx
+@@ -0,0 +1,42 @@
++import { render, waitFor } from "@tests/setup/test-utils";
++import TimeZoneSync from "@/i18n/TimeZoneSync";
++
++const mockRefresh = jest.fn(function (this: unknown) {
++  if (this === undefined) throw new Error("refresh called without navigation");
++});
++
++jest.mock("@opal/navigation", () => ({
++  useNavigation: () => ({ refresh: mockRefresh }),
++}));
++
++jest.mock("@/i18n/timeZone", () => ({
++  ...jest.requireActual("@/i18n/timeZone"),
++  getBrowserTimeZone: () => "Asia/Jakarta",
++}));
++
++function clearTimeZoneCookie() {
++  document.cookie = "onyx_timezone=; Max-Age=0; path=/";
++}
++
++describe("TimeZoneSync", () => {
++  beforeEach(() => {
++    mockRefresh.mockClear();
++    clearTimeZoneCookie();
++  });
++
++  it("stores the browser zone and refreshes once", async () => {
++    render(<TimeZoneSync />);
++
++    await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
++    expect(document.cookie).toContain("onyx_timezone=Asia%2FJakarta");
++  });
++
++  it("does not refresh when the cookie already matches", async () => {
++    document.cookie = "onyx_timezone=Asia%2FJakarta; path=/";
++
++    render(<TimeZoneSync />);
++
++    await waitFor(() => expect(document.cookie).toContain("Asia%2FJakarta"));
++    expect(mockRefresh).not.toHaveBeenCalled();
++  });
++});
+diff --git a/web/src/i18n/TimeZoneSync.tsx b/web/src/i18n/TimeZoneSync.tsx
+new file mode 100644
+index 0000000..230f935
+--- /dev/null
++++ b/web/src/i18n/TimeZoneSync.tsx
+@@ -0,0 +1,35 @@
++"use client";
++
++import { useEffect } from "react";
++import { useNavigation } from "@opal/navigation";
++import { TIMEZONE_COOKIE_NAME, getBrowserTimeZone } from "@/i18n/timeZone";
++
++function readCookie(name: string): string | undefined {
++  const prefix = `${name}=`;
++  const match = document.cookie
++    .split("; ")
++    .find((cookie) => cookie.startsWith(prefix));
++  if (!match) return undefined;
++  try {
++    return decodeURIComponent(match.slice(prefix.length));
++  } catch {
++    return undefined;
++  }
++}
++
++/** Stores the viewer's zone once, then refreshes so the server renders it too. */
++export default function TimeZoneSync() {
++  const navigation = useNavigation();
++
++  useEffect(() => {
++    const browserTimeZone = getBrowserTimeZone();
++    if (readCookie(TIMEZONE_COOKIE_NAME) === browserTimeZone) return;
++
++    document.cookie = `${TIMEZONE_COOKIE_NAME}=${encodeURIComponent(
++      browserTimeZone
++    )}; path=/; max-age=31536000; SameSite=Lax`;
++    navigation.refresh();
++  }, [navigation]);
++
++  return null;
++}
+diff --git a/web/src/i18n/request.ts b/web/src/i18n/request.ts
+index b9c3041..6f40076 100644
+--- a/web/src/i18n/request.ts
++++ b/web/src/i18n/request.ts
+@@ -8,6 +8,7 @@ import {
+   runtimeLocale,
+   type Locale,
+ } from "@/i18n/config";
++import { TIMEZONE_COOKIE_NAME, readTimeZoneCookie } from "@/i18n/timeZone";
+ import englishMessages from "@/i18n/messages/en.json";
+ import { getAuthTypeMetadataSS } from "@/lib/auth/svcSS";
+ import { fetchStandardSettingsSS } from "@/lib/settings/svcSS";
+@@ -62,5 +63,8 @@ export default getRequestConfig(async () => {
+           (await import(`@/i18n/messages/${locale}.json`))
+             .default as MessageTree
+         );
+-  return { locale: runtimeLocale(locale), messages };
++  const timeZone = readTimeZoneCookie(
++    cookieStore.get(TIMEZONE_COOKIE_NAME)?.value
++  );
++  return { locale: runtimeLocale(locale), messages, timeZone };
+ });
+diff --git a/web/src/i18n/timeZone.test.ts b/web/src/i18n/timeZone.test.ts
+new file mode 100644
+index 0000000..5b0c5d0
+--- /dev/null
++++ b/web/src/i18n/timeZone.test.ts
+@@ -0,0 +1,19 @@
++import {
++  DEFAULT_TIME_ZONE,
++  isValidTimeZone,
++  readTimeZoneCookie,
++} from "@/i18n/timeZone";
++
++describe("time zone cookie", () => {
++  it("accepts an IANA zone", () => {
++    expect(isValidTimeZone("Asia/Jakarta")).toBe(true);
++    expect(readTimeZoneCookie("Asia/Jakarta")).toBe("Asia/Jakarta");
++  });
++
++  it("rejects unknown zones and empty values", () => {
++    expect(isValidTimeZone("Mars/Olympus")).toBe(false);
++    expect(isValidTimeZone(undefined)).toBe(false);
++    expect(readTimeZoneCookie("Mars/Olympus")).toBe(DEFAULT_TIME_ZONE);
++    expect(readTimeZoneCookie(undefined)).toBe(DEFAULT_TIME_ZONE);
++  });
++});
+diff --git a/web/src/i18n/timeZone.ts b/web/src/i18n/timeZone.ts
+new file mode 100644
+index 0000000..2fdcef8
+--- /dev/null
++++ b/web/src/i18n/timeZone.ts
+@@ -0,0 +1,23 @@
++export const TIMEZONE_COOKIE_NAME = "onyx_timezone";
++export const DEFAULT_TIME_ZONE = "UTC";
++
++/** True when Intl accepts the value as an IANA time zone. */
++export function isValidTimeZone(value: string | undefined): value is string {
++  if (!value) return false;
++  try {
++    new Intl.DateTimeFormat("en-US", { timeZone: value }).format();
++    return true;
++  } catch {
++    return false;
++  }
++}
++
++/** Reads the cookie value, falling back to UTC when it is missing or invalid. */
++export function readTimeZoneCookie(value: string | undefined): string {
++  return isValidTimeZone(value) ? value : DEFAULT_TIME_ZONE;
++}
++
++/** The viewer's IANA zone. Client-only. */
++export function getBrowserTimeZone(): string {
++  return Intl.DateTimeFormat().resolvedOptions().timeZone || DEFAULT_TIME_ZONE;
++}
