@@ -171,6 +171,8 @@ Do not publish this repository, build images, or offer a hosted service until th
 
 ## Documentation index
 
+- [`docs/README.md`](docs/README.md): full documentation index for deployment, security, evidence, and product notes.
+- [`docs/deployment/README.md`](docs/deployment/README.md): deployment guide index and current status of each path.
 - [`docs/deployment/cloudflare-site.md`](docs/deployment/cloudflare-site.md): full Cloudflare deployment, verification, rollback, troubleshooting.
 - [`docs/deployment/pilot-intake.md`](docs/deployment/pilot-intake.md): D1 intake, rate limit, retries, review, retention, rollback.
 - [`docs/deployment/public-demo.md`](docs/deployment/public-demo.md): isolated public demo, OAuth, model quota, Tunnel, rollback.
