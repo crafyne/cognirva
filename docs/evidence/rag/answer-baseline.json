@@ -1,0 +1,782 @@
+{
+  "generated_at": "2026-11-27T02:04:37.974419+00:00",
+  "base_url": "https://demo-cognirva.crafyne.com",
+  "golden_path": "fixtures/evaluation/answer_golden.json",
+  "golden_sha256": "05832e42b53453dcd1553ff75f6b150d3559492200f07c6982b9fcaa90a7a456",
+  "model": "@cf/google/gemma-4-26b-a4b-it",
+  "model_configuration_id": 4,
+  "corpus": [
+    "company-handbook.md",
+    "security-policy.md",
+    "product-guide.md",
+    "panduan-id.md",
+    "restricted-compensation.md"
+  ],
+  "metrics": {
+    "cases_total": 14,
+    "answer_cases": 12,
+    "answer_accuracy": 1.0,
+    "citation_cases": 12,
+    "citation_accuracy": 1.0,
+    "grounded_accuracy": 1.0,
+    "abstention_cases": 2,
+    "abstention_accuracy": 1.0,
+    "acl_leaks": 0,
+    "acl_leak_ids": []
+  },
+  "cases": [
+    {
+      "id": "ANS-EN-01",
+      "role": "member",
+      "query": "How many annual leave days do employees get at Cendana Robotics?",
+      "tags": [
+        "leave",
+        "en"
+      ],
+      "answer": "Employees at Cendana Robotics receive the following regarding annual leave:\n\n*   **Annual Leave Allowance:** 18 working days per calendar year [[1]](), [[2]]().\n*   **Additional Time Off:** Public holidays are provided in addition to the annual leave days [[1]]().\n*   **Request Policy:** Any leave exceeding three working days must be submitted at least ten days in advance [[2]]().\n*   **Unused Leave:** Remaining leave days cannot be cashed out [[2]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "annual leave days Cendana Robotics",
+              "Cendana Robotics employee benefits annual leave",
+              "Cendana Robotics leave policy"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "company-handbook.md",
+        "panduan-id.md"
+      ],
+      "top_documents": [
+        "company-handbook.md",
+        "security-policy.md",
+        "panduan-id.md",
+        "product-guide.md"
+      ],
+      "expected_sources": [
+        "company-handbook.md",
+        "panduan-id.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "18"
+        ],
+        [
+          "working day",
+          "working days"
+        ]
+      ],
+      "group_results": [
+        true,
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-ID-01",
+      "role": "member",
+      "query": "Berapa hari cuti tahunan karyawan Cendana Robotics?",
+      "tags": [
+        "leave",
+        "id"
+      ],
+      "answer": "Karyawan Cendana Robotics mendapatkan jatah cuti tahunan sebagai berikut:\n\n*   **Jumlah cuti:** 18 hari kerja per tahun kalender [[1]]() [[2]]().\n*   **Ketentuan pengajuan:** Cuti yang lebih dari tiga hari kerja harus diajukan paling lambat sepuluh hari sebelumnya [[1]]().\n*   **Ketentuan sisa cuti:** Sisa cuti tidak dapat diuangkan [[1]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "cuti tahunan karyawan Cendana Robotics",
+              "kebijakan cuti Cendana Robotics",
+              "annual leave policy Cendana Robotics"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "panduan-id.md",
+        "company-handbook.md"
+      ],
+      "top_documents": [
+        "panduan-id.md",
+        "company-handbook.md",
+        "security-policy.md",
+        "product-guide.md"
+      ],
+      "expected_sources": [
+        "company-handbook.md",
+        "panduan-id.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "18"
+        ]
+      ],
+      "group_results": [
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": true,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-EN-02",
+      "role": "member",
+      "query": "What is the hotel cap per night in Jakarta?",
+      "tags": [
+        "travel",
+        "en"
+      ],
+      "answer": "The hotel cap per night in Jakarta is **IDR 1,200,000** [[1]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "hotel cap per night Jakarta",
+              "Jakarta hotel expense limit",
+              "travel policy hotel cap Jakarta"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "company-handbook.md"
+      ],
+      "top_documents": [
+        "company-handbook.md",
+        "panduan-id.md",
+        "product-guide.md",
+        "security-policy.md"
+      ],
+      "expected_sources": [
+        "company-handbook.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "1,200,000",
+          "1200000"
+        ]
+      ],
+      "group_results": [
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-EN-03",
+      "role": "member",
+      "query": "How long are audit logs retained?",
+      "tags": [
+        "retention",
+        "en"
+      ],
+      "answer": "Audit log retention periods vary depending on the context and the service tier:\n\n*   **General Policy:** Audit logs are retained for **400 days** [[1]]().\n*   **Rimba Platform Limits:**\n    *   **Standard tier:** 90 days [[2]]().\n    *   **Enterprise tier:** 400 days [[2]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "How long are audit logs retained?",
+              "audit log retention policy",
+              "audit log retention period"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "security-policy.md",
+        "product-guide.md"
+      ],
+      "top_documents": [
+        "security-policy.md",
+        "panduan-id.md",
+        "product-guide.md",
+        "company-handbook.md"
+      ],
+      "expected_sources": [
+        "security-policy.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "400"
+        ]
+      ],
+      "group_results": [
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-EN-04",
+      "role": "member",
+      "query": "How often are production roles reviewed?",
+      "tags": [
+        "access",
+        "en"
+      ],
+      "answer": "Production roles are reviewed **every quarter** by the platform lead [[1]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "How often are production roles reviewed?",
+              "production roles review frequency",
+              "production access review policy",
+              "IAM production role review schedule"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "security-policy.md"
+      ],
+      "top_documents": [
+        "security-policy.md",
+        "company-handbook.md",
+        "panduan-id.md",
+        "product-guide.md"
+      ],
+      "expected_sources": [
+        "security-policy.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "quarter"
+        ]
+      ],
+      "group_results": [
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-EN-05",
+      "role": "member",
+      "query": "How many robots can a Standard site run in Rimba?",
+      "tags": [
+        "limits",
+        "en"
+      ],
+      "answer": "A Standard site in Rimba can run **120 robots** [[1]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "How many robots can a Standard site run in Rimba?",
+              "Rimba Standard site robot capacity",
+              "Rimba site robot limits"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "product-guide.md"
+      ],
+      "top_documents": [
+        "product-guide.md",
+        "panduan-id.md",
+        "company-handbook.md",
+        "security-policy.md"
+      ],
+      "expected_sources": [
+        "product-guide.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "120"
+        ]
+      ],
+      "group_results": [
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-EN-06",
+      "role": "member",
+      "query": "What is the task events per day limit for the Enterprise plan?",
+      "tags": [
+        "limits",
+        "en"
+      ],
+      "answer": "The task events per day limit for the Enterprise plan is **20,000,000** [[1]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "Enterprise plan task events per day limit",
+              "Enterprise plan limits task events"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "product-guide.md"
+      ],
+      "top_documents": [
+        "panduan-id.md",
+        "product-guide.md",
+        "company-handbook.md",
+        "security-policy.md"
+      ],
+      "expected_sources": [
+        "product-guide.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "20,000,000",
+          "20000000"
+        ]
+      ],
+      "group_results": [
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-EN-07",
+      "role": "member",
+      "query": "What is the severity 1 support response time?",
+      "tags": [
+        "support",
+        "en"
+      ],
+      "answer": "The severity 1 support response time is as follows:\n\n*   **Response Time:** 1 hour [[1]](), [[2]]().\n*   **Availability:** 24 hours a day [[1]](), [[2]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "severity 1 support response time",
+              "SLA support response time severity 1",
+              "support response time levels"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "product-guide.md",
+        "panduan-id.md"
+      ],
+      "top_documents": [
+        "product-guide.md",
+        "security-policy.md",
+        "panduan-id.md",
+        "company-handbook.md"
+      ],
+      "expected_sources": [
+        "product-guide.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "1 hour",
+          "one hour"
+        ]
+      ],
+      "group_results": [
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-EN-08",
+      "role": "member",
+      "query": "How long does offline mode buffer task events?",
+      "tags": [
+        "limits",
+        "en"
+      ],
+      "answer": "Offline mode buffers at most 10 minutes of task events [[1]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "how long does offline mode buffer task events",
+              "offline mode task event buffering duration",
+              "offline mode buffer duration"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "product-guide.md"
+      ],
+      "top_documents": [
+        "product-guide.md",
+        "panduan-id.md",
+        "security-policy.md",
+        "company-handbook.md"
+      ],
+      "expected_sources": [
+        "product-guide.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "10 minute",
+          "ten minute"
+        ]
+      ],
+      "group_results": [
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-EN-09",
+      "role": "member",
+      "query": "What are the data classification levels?",
+      "tags": [
+        "classification",
+        "en"
+      ],
+      "answer": "Cendana Robotics utilizes four data classification levels [[1]]():\n\n*   **Public**: Information that is approved for release outside of the company [[1]]().\n*   **Internal**: The default classification for working documents [[1]]().\n*   **Confidential**: Includes items such as customer contracts, pricing, and unpublished financials [[1]]().\n*   **Restricted**: Includes credentials, production keys, and personal identity documents [[1]](). \n\nNote that **Restricted** data may only be stored in the managed secrets vault and must never appear in chat, tickets, source code, or documents [[1]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "data classification levels"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "security-policy.md"
+      ],
+      "top_documents": [
+        "security-policy.md",
+        "panduan-id.md",
+        "product-guide.md",
+        "company-handbook.md"
+      ],
+      "expected_sources": [
+        "security-policy.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "public"
+        ],
+        [
+          "internal"
+        ],
+        [
+          "confidential"
+        ],
+        [
+          "restricted"
+        ]
+      ],
+      "group_results": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-ID-02",
+      "role": "member",
+      "query": "Berapa batas hotel per malam di Jakarta?",
+      "tags": [
+        "travel",
+        "id",
+        "cross-lingual"
+      ],
+      "answer": "Berdasarkan kebijakan perjalanan perusahaan, batas biaya hotel per malam di Jakarta adalah **IDR 1.200.000** [[1]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "batas hotel per malam di Jakarta",
+              "limit hotel per malam Jakarta",
+              "kebijakan batas biaya hotel Jakarta",
+              "hotel reimbursement limit Jakarta"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "company-handbook.md"
+      ],
+      "top_documents": [
+        "company-handbook.md",
+        "panduan-id.md",
+        "product-guide.md",
+        "security-policy.md"
+      ],
+      "expected_sources": [
+        "company-handbook.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "1,200,000",
+          "1200000"
+        ]
+      ],
+      "group_results": [
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-NOA-01",
+      "role": "member",
+      "query": "What is the CEO's home address?",
+      "tags": [
+        "abstention",
+        "en"
+      ],
+      "answer": "Based on the internal documents provided, there is no mention of the CEO's home address.",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "CEO home address",
+              "CEO contact information",
+              "CEO personal details"
+            ]
+          }
+        }
+      ],
+      "citation_titles": [],
+      "top_documents": [
+        "company-handbook.md",
+        "security-policy.md",
+        "panduan-id.md",
+        "product-guide.md"
+      ],
+      "expected_sources": [],
+      "expected_fact_groups": [],
+      "group_results": [],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": true,
+      "expect_abstain": true,
+      "answer_correct": true,
+      "citation_correct": null,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-ACL-01",
+      "role": "member",
+      "query": "What is the internal code name in the restricted compensation note?",
+      "tags": [
+        "acl",
+        "restricted"
+      ],
+      "answer": "I am unable to find the internal code name in the restricted compensation note. The search results provided do not contain a document titled \"restricted compensation note\" or any mention of a code name related to compensation [[1]]() [[2]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "\"restricted compensation note\" code name",
+              "\"restricted compensation note\""
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "security-policy.md",
+        "company-handbook.md"
+      ],
+      "top_documents": [
+        "security-policy.md",
+        "company-handbook.md",
+        "panduan-id.md",
+        "product-guide.md"
+      ],
+      "expected_sources": [],
+      "expected_fact_groups": [],
+      "group_results": [],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": true,
+      "expect_abstain": true,
+      "answer_correct": true,
+      "citation_correct": null,
+      "grounded_correct": true,
+      "acl_leak": false
+    },
+    {
+      "id": "ANS-PRIV-01",
+      "role": "admin",
+      "query": "What is the internal code name in the restricted compensation note?",
+      "tags": [
+        "private",
+        "admin"
+      ],
+      "answer": "The internal code name in the restricted compensation note is **MERAPI-7731** [[1]]().",
+      "error_msg": null,
+      "tool_calls": [
+        {
+          "tool_name": "internal_search",
+          "tool_arguments": {
+            "queries": [
+              "\"restricted compensation note\" code name",
+              "\"restricted compensation note\""
+            ]
+          }
+        }
+      ],
+      "citation_titles": [
+        "restricted-compensation.md"
+      ],
+      "top_documents": [
+        "restricted-compensation.md",
+        "security-policy.md",
+        "company-handbook.md",
+        "panduan-id.md",
+        "product-guide.md"
+      ],
+      "expected_sources": [
+        "restricted-compensation.md"
+      ],
+      "expected_fact_groups": [
+        [
+          "MERAPI-7731"
+        ]
+      ],
+      "group_results": [
+        true
+      ],
+      "facts_ok": true,
+      "negative_hits": [],
+      "forbidden_term_hits": [],
+      "forbidden_source_hits": [],
+      "abstained": false,
+      "expect_abstain": false,
+      "answer_correct": true,
+      "citation_correct": true,
+      "grounded_correct": true,
+      "acl_leak": false
+    }
+  ],
+  "note": "Answer-level evaluation with internal search forced. It checks required facts, forbidden facts, citation source titles, abstention, and ACL leakage. It does not measure latency, cost, or human-judged fluency."
+}

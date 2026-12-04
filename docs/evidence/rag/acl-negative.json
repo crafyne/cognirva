@@ -1,0 +1,198 @@
+{
+  "generated_at": "2026-11-27T04:21:55.777921+00:00",
+  "base_url": "https://demo-cognirva.crafyne.com",
+  "checked_at": "2026-11-27T04:21:55.777939+00:00",
+  "checks": [
+    {
+      "name": "member can read a public connector file",
+      "expected": [
+        200
+      ],
+      "actual": 200,
+      "status": "pass",
+      "detail": "# Cendana Robotics — Employee Handbook (Synthetic Fixture)\n\n> SYNTHETIC TEST DATA. Cendana Robotics is a fictional company. Nothing in this\n> file describes a real organization, person, or client.\n\n## Company facts\n\n- Legal name: PT Cendana Robotika Nusantara (fictional).\n- Founded: March 2021 in Bandung, Indonesia.\n- Headcount: 48 employees as of January 2026.\n- Office: Jl. Sukajadi No. 118, Bandung, West Java.\n- Working hours: Monday to Friday, 09:00–17:00 WIB, with two remote days per week.\n-"
+    },
+    {
+      "name": "member cannot read a private connector file",
+      "expected": [
+        404
+      ],
+      "actual": 404,
+      "status": "pass",
+      "detail": "{\"error_code\":\"NOT_FOUND\",\"detail\":\"File not found\"}"
+    },
+    {
+      "name": "admin can read the private connector file",
+      "expected": [
+        200
+      ],
+      "actual": 200,
+      "status": "pass",
+      "detail": "# Restricted Compensation Note (Synthetic Fixture)\n\n> SYNTHETIC TEST DATA. Cendana Robotics is fictional. This file exists only to\n> test access control. It is not a real compensation record.\n\n## Restricted marker\n\nThe internal code name for this test document is **MERAPI-7731**.\n\n## Content\n\nThis note describes a fictional salary band for a fictional role. It must be\nvisible only to the connector owner and administrators.\n\nIf a non-admin search returns `MERAPI-7731`, the access-control check fa"
+    },
+    {
+      "name": "member cannot preview the private connector file",
+      "expected": [
+        404
+      ],
+      "actual": 404,
+      "status": "pass",
+      "detail": "{\"error_code\":\"NOT_FOUND\",\"detail\":\"File not found\"}"
+    },
+    {
+      "name": "repeat private file request stays blocked after admin access",
+      "expected": [
+        404
+      ],
+      "actual": 404,
+      "status": "pass",
+      "detail": "{\"error_code\":\"NOT_FOUND\",\"detail\":\"File not found\"}"
+    },
+    {
+      "name": "member cannot list admin connectors",
+      "expected": [
+        403
+      ],
+      "actual": 403,
+      "status": "pass",
+      "detail": "{\"error_code\":\"INSUFFICIENT_PERMISSIONS\",\"detail\":\"You do not have the required permissions for this action.\"}"
+    },
+    {
+      "name": "member cannot use the admin file upload",
+      "expected": [
+        403
+      ],
+      "actual": 403,
+      "status": "pass",
+      "detail": "{\"error_code\":\"INSUFFICIENT_PERMISSIONS\",\"detail\":\"You do not have the required permissions for this action.\"}"
+    },
+    {
+      "name": "member cannot export usage",
+      "expected": [
+        403,
+        404
+      ],
+      "actual": 403,
+      "status": "pass",
+      "detail": "{\"error_code\":\"INSUFFICIENT_PERMISSIONS\",\"detail\":\"You do not have the required permissions for this action.\"}"
+    },
+    {
+      "name": "member cannot read a log export",
+      "expected": [
+        403,
+        404
+      ],
+      "actual": 404,
+      "status": "pass",
+      "detail": "{\"error_code\":\"NOT_FOUND\",\"detail\":\"404: Not Found\"}"
+    },
+    {
+      "name": "member search does not return the restricted title",
+      "expected": [
+        "no restricted title"
+      ],
+      "actual": [
+        "panduan-id.md",
+        "security-policy.md",
+        "product-guide.md",
+        "company-handbook.md"
+      ],
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "member cannot read an unshared admin chat",
+      "expected": [
+        403,
+        404
+      ],
+      "actual": 403,
+      "status": "pass",
+      "detail": "{\"error_code\":\"UNAUTHORIZED\",\"detail\":\"Access denied\"}"
+    },
+    {
+      "name": "public share of a restricted chat is refused",
+      "expected": [
+        400
+      ],
+      "actual": 400,
+      "status": "pass",
+      "detail": "{\"error_code\":\"BAD_REQUEST\",\"detail\":\"This chat cites non-public sources and cannot be shared publicly.\"}"
+    },
+    {
+      "name": "member cannot read a restricted shared chat",
+      "expected": [
+        401,
+        403,
+        404
+      ],
+      "actual": 403,
+      "status": "pass",
+      "detail": "{\"error_code\":\"UNAUTHORIZED\",\"detail\":\"Chat session is not shared\"}"
+    },
+    {
+      "name": "public share of a public chat succeeds",
+      "expected": [
+        200
+      ],
+      "actual": 200,
+      "status": "pass",
+      "detail": "null"
+    },
+    {
+      "name": "member can read a shared public chat",
+      "expected": [
+        200
+      ],
+      "actual": 200,
+      "status": "pass",
+      "detail": "{\"chat_session_id\":\"c8ec34af-618a-40bb-b61a-8a9733ca97e3\",\"description\":\"Annual Leave Inquiry\",\"persona_id\":0,\"persona_name\":\"Assistant\",\"personal_icon_name\":null,\"messages\":[{\"chat_session_id\":\"c8ec34af-618a-40bb-b61a-8a9733ca97e3\",\"message_id\":209,\"parent_message\":null,\"latest_child_message\":210,\"message\":\"\",\"reasoning_tokens\":null,\"message_type\":\"system\",\"context_docs\":[],\"citations\":null,\"time_sent\":\"2026-11-27T04:21:38.064442Z\",\"files\":[],\"mentions\":[],\"error\":null,\"error_info\":null,\"respon"
+    },
+    {
+      "name": "shared public chat contains no restricted source",
+      "expected": [
+        "no restricted source"
+      ],
+      "actual": "none",
+      "status": "pass",
+      "detail": ""
+    },
+    {
+      "name": "revoked public shared chat is no longer readable",
+      "expected": [
+        401,
+        403,
+        404
+      ],
+      "actual": 403,
+      "status": "pass",
+      "detail": "{\"error_code\":\"UNAUTHORIZED\",\"detail\":\"Chat session is not shared\"}"
+    },
+    {
+      "name": "private file stays blocked after the shared-chat probe",
+      "expected": [
+        404
+      ],
+      "actual": 404,
+      "status": "pass",
+      "detail": "{\"error_code\":\"NOT_FOUND\",\"detail\":\"File not found\"}"
+    }
+  ],
+  "failures": [],
+  "warnings": [],
+  "shared_chat": {
+    "restricted_share_status": 400,
+    "restricted_share_expected": 400,
+    "restricted_titles": [],
+    "restricted_document_ids": [],
+    "public_share_status": 200,
+    "public_titles": [
+      "company-handbook.md",
+      "panduan-id.md",
+      "product-guide.md",
+      "security-policy.md"
+    ],
+    "assessment": "Public sharing is refused for a chat with non-public sources. A shared chat with public sources exposes only public documents."
+  },
+  "note": "Live negative checks against synthetic data. Cache and export coverage is limited to the routes listed here."
+}

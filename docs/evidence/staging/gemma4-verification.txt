@@ -1,0 +1,65 @@
+# Gemma 4 Verification
+
+Date: 2026-11-27
+Host: `https://demo-cognirva.crafyne.com`
+Worker: `https://cognirva-gemma-proxy.broken-haze-ec7d.workers.dev`
+Model: `@cf/google/gemma-4-26b-a4b-it`
+
+## Worker checks
+
+| Check | Result |
+|---|---|
+| `GET /health` | 200, `{"ok":true,"model":"@cf/google/gemma-4-26b-a4b-it"}` |
+| `GET /v1/models` | 200, Gemma 4 listed |
+| Non-stream chat | 200, content `OK` |
+| Stream chat | 200, `text/event-stream` chunks |
+
+## Onyx checks
+
+Simple chat:
+
+- Answer: `OK`
+- Error: none
+- Tool calls: none
+
+RAG chat:
+
+- Question: annual leave days at Cendana Robotics
+- Answer: 18 working days per calendar year, plus public holidays, request
+  policy, and unused leave
+- Tool call: `internal_search`
+- Tool arguments: two leave queries
+- Citation 1: `FILE_CONNECTOR__555f62a6-f891-4ed8-88aa-d16f82c906d9` (`company-handbook.md`)
+- Citation 2: `FILE_CONNECTOR__84a1030f-ba8c-40dc-8e28-0e97392879be` (`panduan-id.md`)
+- Screenshot: `docs/evidence/staging/gemma4-answer.jpeg`
+- Citation click: opens `company-handbook.md`
+- Screenshot: `docs/evidence/staging/gemma4-citation.jpeg`
+
+Streaming RAG chat:
+
+- Question: hotel cap per night in Jakarta
+- Stream events: `search_tool_start`, `search_tool_queries_delta`,
+  `search_tool_documents_delta`, `message_delta`, `citation_info`, `stop`
+- Answer: `The hotel cap per night in Jakarta is **IDR 1,200,000** [[1]]().`
+- Citation: `FILE_CONNECTOR__555f62a6-f891-4ed8-88aa-d16f82c906d9` (`company-handbook.md`)
+
+## Model catalog facts
+
+| Property | Value |
+|---|---|
+| Context | 256,000 tokens |
+| Function calling | Yes |
+| Reasoning | Yes, disabled by the proxy |
+| Vision | Yes |
+| Input price | $0.10 / 1M tokens |
+| Output price | $0.30 / 1M tokens |
+
+## Security
+
+- The Worker requires a bearer proxy token.
+- The Cloudflare account credential stays in the `AI` binding.
+- The proxy token is in the gitignored `.dev.vars`, the Worker secret, and the
+  Onyx provider record. It is not in this file.
+- No rate limit is configured on the Worker.
+- Prompts and retrieved context leave the deployment to Cloudflare Workers AI.
+  The corpus is synthetic.

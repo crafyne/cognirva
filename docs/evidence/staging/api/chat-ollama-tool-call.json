@@ -1,0 +1,22 @@
+{
+  "answer": "The annual leave days for Cendana Robotics are 10 days. This information is provided in the security-policy.md document, which is located in the file source.",
+  "error_msg": null,
+  "citation_info": [],
+  "top_documents": [
+    "company-handbook.md",
+    "security-policy.md",
+    "panduan-id.md",
+    "product-guide.md"
+  ],
+  "tool_calls": [
+    {
+      "tool_name": "internal_search",
+      "tool_arguments": {
+        "queries": [
+          "annual leave Cendana Robotics"
+        ]
+      },
+      "tool_result": "{\"results\":[{\"document\":1,\"title\":\"security-policy.md\",\"updated_at\":\"2026-11-26T22:40:01+00:00\",\"source_type\":\"file\",\"content\":\"# Information Security Policy (Synthetic Fixture)\\n\\n> SYNTHETIC TEST DATA. Cendana Robotics is fictional. This policy is not legal\\n> or compliance advice.\\n\\n## Data clas"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+Synthetic E2E fixture for Cognirva staging.
+
+Code word: CENDANA-UPLOAD-2026-11-29-7731.
+
+This file tests the user file processing queue, Cloudflare embeddings, and citation flow.

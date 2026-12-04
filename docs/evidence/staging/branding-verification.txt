@@ -1,0 +1,53 @@
+# Branding Verification
+
+Date: 2026-11-27
+Host: `https://demo-cognirva.crafyne.com`
+Web image: `sha256:07daa5871e09b4fd017c95fbb4c1abb38c53f8f4b1974d043e7d389b780b9e70`
+
+## Browser checks
+
+Login page:
+
+- Document title: `Cognirva`
+- Mark: `c.`
+- Heading: `Welcome to Cognirva`
+- Footer prompt: `New to Cognirva?`
+- Screenshot: `docs/evidence/staging/cognirva-login.jpeg`
+
+Main app:
+
+- Document title: `Cognirva`
+- Folded sidebar: `c.`
+- Unfolded sidebar: `cognirva.`
+- Screenshot: `docs/evidence/staging/cognirva-sidebar.jpeg`
+- Workspace screenshot: `docs/evidence/staging/cognirva-workspace.jpeg`
+
+Computed workspace styles:
+
+| Surface | Value |
+|---|---|
+| Root canvas | `rgb(16, 17, 20)` |
+| Sidebar | `blur(20px) saturate(1.15)`, `rgba(28, 30, 36, 0.78)` |
+| Composer | `blur(24px) saturate(1.15)`, `rgba(28, 30, 36, 0.82)`, 16px radius |
+| Inspector | `rgb(28, 30, 36)` |
+
+The footer still shows `Onyx 0.0.0-dev - Open Source AI Platform`. This is
+intentional upstream attribution, not a missed brand string.
+
+## Tests
+
+| Check | Result |
+|---|---|
+| Full web Jest | 4,942 passed, 467 suites |
+| Typecheck | No type errors; 99.25% coverage |
+| Focused branding tests | 10 passed |
+| Web Trivy | 57 HIGH, 0 critical, 7 fixable, 0 secrets |
+
+## Limits
+
+- The auth shell, sidebar, composer, and inspector surfaces are ported.
+- Knowledge, Search, Studio, Shield, Insights, and connector pages still use the
+  stock Onyx layout.
+- The logo and wordmark are provisional text marks.
+- The favicon and social preview are still upstream.
+- The soft indigo accent and light-theme Frosted palette are not applied.

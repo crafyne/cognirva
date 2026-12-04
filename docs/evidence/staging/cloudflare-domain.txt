@@ -1,0 +1,65 @@
+# Cloudflare Domain Verification
+
+Date: 2026-11-27
+Canonical app: `https://demo-cognirva.crafyne.com`
+Temporary alias: `https://cognirva.crafyne.com`
+Zone: `crafyne.com` (`71408473d4ad2ada4f5bf76a9c3b4135`)
+Account: `3a4fa2a58ce1d87349849743500a7420`
+
+## TLS constraint
+
+Cloudflare Universal SSL on the Free plan covers `crafyne.com` and
+`*.crafyne.com`, not `*.cognirva.crafyne.com`. A request to
+`demo.cognirva.crafyne.com` failed the TLS handshake. The first-level
+`demo-cognirva.crafyne.com` host works. The blueprint hostname can be restored
+with a certificate that covers the second-level wildcard.
+
+## Tunnel
+
+| Field | Value |
+|---|---|
+| Name | `cognirva` |
+| ID | `6da224e5-c67b-4d07-aec8-fafb235d1513` |
+| Config source | Cloudflare remote |
+| Status | `healthy` |
+| Connections | 4 (tpe02, tpe03, tpe05) |
+| Ingress | `demo-cognirva.crafyne.com` → `http://nginx:80`; `cognirva.crafyne.com` → `http://nginx:80` (alias) |
+| Catch-all | `http_status:404` |
+
+## DNS
+
+| Name | Record ID | Purpose |
+|---|---|---|
+| `demo-cognirva.crafyne.com` | `5091fc1c78fe71094261efd96879fd08` | Canonical app |
+| `cognirva.crafyne.com` | `2f713993b23e69c67d414183a08879e1` | Temporary alias |
+
+Both are proxied CNAMEs to
+`6da224e5-c67b-4d07-aec8-fafb235d1513.cfargotunnel.com`.
+
+## HTTP checks
+
+| Check | Result |
+|---|---|
+| `GET https://demo-cognirva.crafyne.com/` | 200 |
+| `GET https://demo-cognirva.crafyne.com/api/health` | 200 |
+| `GET https://cognirva.crafyne.com/` | 200 (alias) |
+| HSTS | `max-age=63072000; includeSubDomains; preload` |
+| Member login on the canonical host | 204 |
+| Search through the canonical host | 200, four public documents |
+| Chat, non-stream | 200 |
+| Chat, stream | 200, NDJSON events received |
+| File upload | 200 |
+| Admin document page | 200 |
+| Browser console | 0 errors |
+
+The tunnel token is in the untracked compose `.env` as `TUNNEL_TOKEN`. It is not
+in this file or in the repository.
+
+## Security notes
+
+- The domain has no Cloudflare Access policy. The app login is the only gate.
+- Self-registration is enabled. Restrict `VALID_EMAIL_DOMAINS` or add Cloudflare
+  Access before sharing the URL outside the trusted test group.
+- The data is synthetic. No client data is exposed.
+- Cloudflare request-body limits can be lower than the app's 250 MB upload
+  default. Test large uploads before promising that size.

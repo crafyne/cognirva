@@ -1,0 +1,25 @@
+date: 2026-11-26T23:48:52Z
+note: web image at this checkpoint was 99d58f64844ace0c1a51bedfe5f89ef24369bc8fd10e6dcb8922443b23fc0e46; it was rebuilt later for Cognirva branding.
+post-fix images:
+  web_server sha256:99d58f64844ace0c1a51bedfe5f89ef24369bc8fd10e6dcb8922443b23fc0e46
+  api_server sha256:49cd298c770ec2ceb1c6ec6ce90e0850b87f18609a237987e958df2ae0746c5f
+  inference_model_server sha256:c8b1953e10704c5628c66ac6ebaec9bb5e0914dd1f6149ba34f66583228c2821
+
+beat gating:
+  ENABLE_CRAFT= False
+  cleanup_scheduled= False
+  reconcile_scheduled= False
+
+health:
+  web=200
+  api=200
+
+browser check:
+  page: /admin/documents/explorer
+  console errors: 0
+  previous billing/license 404s: absent
+
+search after restart:
+  member annual leave: company-handbook.md, panduan-id.md, security-policy.md, product-guide.md
+  member MERAPI-7731: restricted-compensation.md absent
+  admin MERAPI-7731: restricted-compensation.md present

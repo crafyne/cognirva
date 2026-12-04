@@ -1,0 +1,23 @@
+date: 2026-11-27T01:08:29Z
+note: Frosted shell + Cognirva branding; canonical host demo-cognirva.crafyne.com
+
+SERVICE                  STATUS                   PORTS
+api_server               Up 4 minutes (healthy)   
+background               Up 4 minutes             
+cache                    Up 5 minutes             6379/tcp
+cloudflared              Up 4 minutes             
+indexing_model_server    Up 5 minutes (healthy)   
+inference_model_server   Up 5 minutes (healthy)   
+mcp_server               Up 5 minutes             
+nginx                    Up 4 minutes (healthy)   127.0.0.1:3001->80/tcp
+object-store             Up 5 minutes (healthy)   7333/tcp, 8080/tcp, 8333/tcp, 8888/tcp, 9333/tcp, 18080/tcp, 18888/tcp, 19333/tcp
+opensearch               Up 5 minutes             9200/tcp, 9300/tcp, 9600/tcp, 9650/tcp
+relational_db            Up 5 minutes (healthy)   5432/tcp
+web_server               Up 4 minutes (healthy)   
+webhook_server           Up 23 minutes            
+
+images:
+  web_server cognirva-web:ee-remediation sha256:07daa5871e09b4fd017c95fbb4c1abb38c53f8f4b1974d043e7d389b780b9e70
+  api_server cognirva-backend:ee-remediation sha256:49cd298c770ec2ceb1c6ec6ce90e0850b87f18609a237987e958df2ae0746c5f
+  inference_model_server cognirva-model-server:ee-remediation sha256:c8b1953e10704c5628c66ac6ebaec9bb5e0914dd1f6149ba34f66583228c2821
+

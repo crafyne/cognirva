@@ -1,0 +1,27 @@
+date: 2026-11-27T00:00:41Z
+hardened compose: only nginx on loopback
+
+docker published ports:
+  onyx-api_server-1: none
+  onyx-relational_db-1: none
+  onyx-opensearch-1: none
+  onyx-cache-1: none
+  onyx-object-store-1: none
+  onyx-inference_model_server-1: none
+  onyx-nginx-1: 80/tcp -> 127.0.0.1:3001 
+
+host checks:
+  5432 closed
+  6379 closed
+  9200 closed
+  9004 closed
+  9000 closed
+  3001: OPEN
+
+8080 note:
+  host 8080 is an unrelated local app (Sixkey), not a compose container
+  onyx-api_server-1 published ports: 
+
+health:
+  web=200
+  api=200

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8">
+    <title>Cognirva project overview</title>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; width: 1600px; height: 1200px; }
+      body {
+        background: #090d0b;
+        color: #e8f0ea;
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang TC", "Microsoft JhengHei", sans-serif;
+        padding: 42px;
+      }
+      header { display: flex; align-items: end; justify-content: space-between; gap: 24px; margin-bottom: 22px; }
+      .brand { font-size: 38px; font-weight: 650; letter-spacing: -.04em; }
+      .brand span { color: #8be3b0; }
+      .sub { color: #a4b1a8; font-size: 15px; text-align: right; line-height: 1.5; }
+      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; height: 980px; }
+      figure { margin: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; border: 1px solid rgba(232,240,234,.18); background: #111713; }
+      .shot { width: 100%; height: 0; flex: 1; object-fit: cover; object-position: top center; display: block; border-bottom: 1px solid rgba(232,240,234,.14); }
+      figcaption { padding: 12px 14px 14px; color: #a4b1a8; font-size: 12px; line-height: 1.5; }
+      figcaption strong { display: block; color: #e8f0ea; font-size: 13px; font-weight: 600; margin-bottom: 3px; }
+      footer { display: flex; justify-content: space-between; gap: 24px; margin-top: 18px; color: #6f7c72; font-size: 11px; font-family: ui-monospace, "SFMono-Regular", monospace; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div>
+        <div class="brand">cognirva<span>.</span></div>
+        <div class="sub">Private enterprise knowledge workspace<br>Cognirva by Crafyne</div>
+      </div>
+      <div class="sub">Signal website · Self-host docs · Workspace</div>
+    </header>
+    <div class="grid">
+      <figure>
+        <img class="shot" src="cognirva-01-home.png" alt="Cognirva Signal landing page">
+        <figcaption><strong>01 Signal 官網</strong>每個回答都有來源、權限與引用軌跡</figcaption>
+      </figure>
+      <figure>
+        <img class="shot" src="cognirva-02-self-host.png" alt="Cognirva self-host documentation">
+        <figcaption><strong>02 企業自架文件</strong>部署、設定、身分、備份、Kubernetes</figcaption>
+      </figure>
+      <figure>
+        <img class="shot" src="cognirva-03-docker-compose.png" alt="Cognirva Docker Compose installation guide">
+        <figcaption><strong>03 Docker Compose 安裝</strong>從工具安裝、密鑰、TLS 到驗證</figcaption>
+      </figure>
+      <figure>
+        <img class="shot" src="cognirva-04-workspace.png" alt="Cognirva workspace with citations and access">
+        <figcaption><strong>04 工作區</strong>引用、來源、角色與存取檢查</figcaption>
+      </figure>
+    </div>
+    <footer>
+      <span>39 unit tests · 13 Playwright flows · 9 self-host docs pages</span>
+      <span>Live: cognirva-site.crafyne.com</span>
+    </footer>
+  </body>
+</html>

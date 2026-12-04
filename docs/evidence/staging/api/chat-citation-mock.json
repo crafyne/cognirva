@@ -1,0 +1,15 @@
+{
+  "answer": "Employees receive 18 annual leave days per year [[1]]().",
+  "error_msg": null,
+  "citation_info": [
+    {
+      "type": "citation_info",
+      "citation_number": 1,
+      "document_id": "FILE_CONNECTOR__06a1e773-a02a-463f-a070-40b34fbd284d"
+    }
+  ],
+  "top_documents": [
+    "security-policy.md"
+  ],
+  "tool_calls": []
+}
