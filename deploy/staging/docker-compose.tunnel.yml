@@ -1,0 +1,14 @@
+# Permanent public access for cognirva.crafyne.com.
+#
+# The tunnel is remotely managed in Cloudflare. The token is a secret and lives
+# in the untracked docker_compose/.env file as TUNNEL_TOKEN.
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    # QUIC is faster but this network sees recurring datagram timeouts, which
+    # surface as Cloudflare 1033. HTTP/2 survives the same path.
+    command: tunnel --no-autoupdate run --protocol http2 --token ${TUNNEL_TOKEN}
+    depends_on:
+      nginx:
+        condition: service_healthy

@@ -1,0 +1,107 @@
+services:
+  api_server:
+    image: ${ONYX_BACKEND_IMAGE:?signed Cognirva backend image digest required}
+    build: !reset null
+    environment:
+      WEB_DOMAIN: https://try-cognirva.crafyne.com
+      USER_AUTH_SECRET: ${DEMO_AUTH_SECRET:?demo auth secret required}
+      ENCRYPTION_KEY_SECRET: ${DEMO_ENCRYPTION_SECRET:?demo encryption secret required}
+      COGNIRVA_DEMO_DAILY_MODEL_REQUESTS: ${DEMO_DAILY_MODEL_REQUESTS:-30}
+      DISABLE_TELEMETRY: "true"
+      SEND_USER_METADATA_TO_LLM_PROVIDER: "false"
+      ENABLE_CRAFT: "false"
+      MCP_SERVER_ENABLED: "false"
+      RATE_LIMIT_MAX_REQUESTS: "20"
+      RATE_LIMIT_WINDOW_SECONDS: "60"
+      FORWARDED_ALLOW_IPS: "*"
+      POSTGRES_HOST: relational_db
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?demo PostgreSQL password required}
+      S3_AWS_ACCESS_KEY_ID: ${S3_AWS_ACCESS_KEY_ID:?demo object store key required}
+      S3_AWS_SECRET_ACCESS_KEY: ${S3_AWS_SECRET_ACCESS_KEY:?demo object store secret required}
+      OPENSEARCH_HOST: opensearch
+      REDIS_HOST: cache
+      MODEL_SERVER_HOST: inference_model_server
+      FILE_STORE_BACKEND: s3
+      S3_ENDPOINT_URL: http://object-store:8333
+      S3_LEGACY_ENDPOINT_URL: ""
+      S3_FILE_STORE_BUCKET_NAME: cognirva-public-demo
+      CODE_INTERPRETER_BASE_URL: ""
+    ports: !reset []
+
+  background:
+    image: ${ONYX_BACKEND_IMAGE:?signed Cognirva backend image digest required}
+    build: !reset null
+    environment:
+      WEB_DOMAIN: https://try-cognirva.crafyne.com
+      USER_AUTH_SECRET: ${DEMO_AUTH_SECRET:?demo auth secret required}
+      ENCRYPTION_KEY_SECRET: ${DEMO_ENCRYPTION_SECRET:?demo encryption secret required}
+      COGNIRVA_DEMO_DAILY_MODEL_REQUESTS: ${DEMO_DAILY_MODEL_REQUESTS:-30}
+      DISABLE_TELEMETRY: "true"
+      SEND_USER_METADATA_TO_LLM_PROVIDER: "false"
+      ENABLE_CRAFT: "false"
+      MCP_SERVER_ENABLED: "false"
+      DISCORD_BOT_TOKEN: ""
+      POSTGRES_HOST: relational_db
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?demo PostgreSQL password required}
+      S3_AWS_ACCESS_KEY_ID: ${S3_AWS_ACCESS_KEY_ID:?demo object store key required}
+      S3_AWS_SECRET_ACCESS_KEY: ${S3_AWS_SECRET_ACCESS_KEY:?demo object store secret required}
+      OPENSEARCH_HOST: opensearch
+      REDIS_HOST: cache
+      MODEL_SERVER_HOST: inference_model_server
+      INDEXING_MODEL_SERVER_HOST: indexing_model_server
+      FILE_STORE_BACKEND: s3
+      S3_ENDPOINT_URL: http://object-store:8333
+      S3_LEGACY_ENDPOINT_URL: ""
+      S3_FILE_STORE_BUCKET_NAME: cognirva-public-demo
+
+  web_server:
+    image: ${ONYX_WEB_SERVER_IMAGE:?signed Cognirva web image digest required}
+    build: !reset null
+    environment:
+      INTERNAL_URL: http://api_server:8080
+      WEB_DOMAIN: https://try-cognirva.crafyne.com
+
+  inference_model_server:
+    image: ${ONYX_MODEL_SERVER_IMAGE:?signed Cognirva model image digest required}
+    build: !reset null
+
+  indexing_model_server:
+    image: ${ONYX_MODEL_SERVER_IMAGE:?signed Cognirva model image digest required}
+    build: !reset null
+
+  relational_db:
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+    ports: !reset []
+
+  opensearch:
+    ports: !reset []
+
+  object-store:
+    ports: !reset []
+
+  cache:
+    ports: !reset []
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "always"]
+    tmpfs: !reset []
+    volumes:
+      - demo_cache:/data
+
+  nginx:
+    depends_on: !override
+      api_server:
+        condition: service_healthy
+      web_server:
+        condition: service_healthy
+    environment:
+      MCP_SERVER_ENABLED: "false"
+    ports: !override
+      - "127.0.0.1:3210:80"
+
+volumes:
+  demo_cache:
